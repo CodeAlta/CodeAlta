@@ -54,4 +54,46 @@ export const scriptCardMessages = {
     "（脚本 {script} · 仅工具执行，不含模型思考时间）"],
   "Item {index}": ["Elemento {index}", "Élément {index}", "Element {index}", "項目 {index}", "第 {index} 项"],
   "(empty)": ["(vacío)", "(vide)", "(leer)", "(空)", "(空)"],
+  "Showing {shown} of {total} items": [
+    "Mostrando {shown} de {total} elementos",
+    "Affichage de {shown} sur {total} éléments",
+    "{shown} von {total} Elementen angezeigt",
+    "{total} 件中 {shown} 件を表示",
+    "显示 {shown} / {total} 项"],
+  "Showing {shown} of {total} calls": [
+    "Mostrando {shown} de {total} llamadas",
+    "Affichage de {shown} sur {total} appels",
+    "{shown} von {total} Aufrufen angezeigt",
+    "{total} 回の呼び出し中 {shown} 回を表示",
+    "显示 {shown} / {total} 次调用"],
+  "Switch to Raw to view all": [
+    "Cambia a Sin formato para ver todo",
+    "Passez à Brut pour tout afficher",
+    "Zu Roh wechseln, um alles anzuzeigen",
+    "すべて表示するには「生データ」に切り替えてください",
+    "切换到“原始”以查看全部"],
+  "{count} more fields — switch to Raw to view all": [
+    "{count} campos más — cambia a Sin formato para ver todo",
+    "{count} champs de plus — passez à Brut pour tout afficher",
+    "{count} weitere Felder — zu Roh wechseln, um alles anzuzeigen",
+    "他 {count} 個のフィールド — すべて表示するには「生データ」に切り替えてください",
+    "还有 {count} 个字段 — 切换到“原始”以查看全部"],
+  "Output omitted due to size limit.": [
+    "Salida omitida por el límite de tamaño.",
+    "Sortie omise en raison de la limite de taille.",
+    "Ausgabe wegen Größenlimit ausgelassen.",
+    "サイズ上限のため出力は省略されました。",
+    "由于大小限制，已省略输出。"],
+  "Arguments omitted due to size limit.": [
+    "Argumentos omitidos por el límite de tamaño.",
+    "Arguments omis en raison de la limite de taille.",
+    "Argumente wegen Größenlimit ausgelassen.",
+    "サイズ上限のため引数は省略されました。",
+    "由于大小限制，已省略参数。"],
+  "Output truncated due to size limit.": [
+    "Salida truncada por el límite de tamaño.",
+    "Sortie tronquée en raison de la limite de taille.",
+    "Ausgabe wegen Größenlimit gekürzt.",
+    "サイズ上限のため出力が切り詰められました。",
+    "由于大小限制，输出已截断。"],
 } as const;

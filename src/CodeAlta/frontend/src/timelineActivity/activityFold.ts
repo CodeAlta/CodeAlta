@@ -117,8 +117,8 @@ function stepState(item: TimelineItem, background?: BackgroundCallState): Activi
   }
 }
 
-/** Sums up the rows of an activity block for its line. */
-export function activitySummary(groups: readonly TimelineGroup[], backgroundCalls?: ReadonlyMap<string, BackgroundCallState>): ActivitySummary {
+/** Sums up the rows of an activity block for its line. Pass `now` when live to include ongoing running tool calls. */
+export function activitySummary(groups: readonly TimelineGroup[], backgroundCalls?: ReadonlyMap<string, BackgroundCallState>, now?: number): ActivitySummary {
   let headline: string | null = null;
   let tools = 0, succeeded = 0, failed = 0, running = 0, thoughts = 0, jobs = 0, added = 0, removed = 0;
   let startedAt = NaN, endedAt = NaN;
@@ -134,9 +134,6 @@ export function activitySummary(groups: readonly TimelineGroup[], backgroundCall
     const callStart = Date.parse(item.toolCall?.startedAt ?? "");
     const ended = Date.parse(item.toolCall?.endedAt ?? "");
     if (Number.isFinite(ended) && !(ended <= endedAt)) endedAt = ended;
-    if (item.category === "tool" && Number.isFinite(callStart) && Number.isFinite(ended) && ended >= callStart) {
-      intervals.push([callStart, ended]);
-    }
     if (item.category === "reasoning") {
       thoughts++;
       const line = thoughtHeadline(item.markdown);
@@ -144,6 +141,13 @@ export function activitySummary(groups: readonly TimelineGroup[], backgroundCall
       continue;
     }
     const state = stepState(item, item.toolCall ? backgroundCalls?.get(item.toolCall.activityId) : undefined);
+    if (item.category === "tool" && Number.isFinite(callStart)) {
+      if (Number.isFinite(ended) && ended >= callStart) {
+        intervals.push([callStart, ended]);
+      } else if (state === "running" && now !== undefined && Number.isFinite(now)) {
+        intervals.push([callStart, Math.max(callStart, now)]);
+      }
+    }
     if (item.jobResult) jobs++;
     else if (item.category === "tool") tools++;
     if (state === "completed") succeeded++;

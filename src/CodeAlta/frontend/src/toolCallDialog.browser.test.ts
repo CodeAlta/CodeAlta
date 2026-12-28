@@ -207,6 +207,10 @@ test("the window of a tool call follows it: live output, then its record, with a
     assert.equal(await evaluate(`${dialog}.querySelectorAll('.script-result-card').length`), 2);
     const decodedStdout = await evaluate<string>(`${dialog}.querySelector('.script-result-structured .script-value-text').textContent`);
     assert.equal(decodedStdout, "1 | namespace std;\n2 | pub layer std.sys.Host = {}");
+    // Copy button in Result copies the displayed JSON value (not the outer Script completed wrapper).
+    await evaluate(`${dialog}.querySelector('.script-result-toolbar [aria-label="Copy"]').click()`);
+    assert.equal(await wait(`toolFixture.state.copied.includes('"workingDirectory": "/home/bh/dev/scratch"') && !toolFixture.state.copied.includes('Script completed')`), true,
+      "Result Copy copies the result value itself without the outer status wrapper.");
     await evaluate(`[...${dialog}.querySelectorAll('.script-result-viewer .script-view-toggle button')].find(b=>b.textContent==='Raw').click()`);
     assert.equal(await wait(`${dialog}.querySelector('.script-result-raw')?.textContent.includes('"workingDirectory": "/home/bh/dev/scratch"')`), true);
     // Script tab: compact single-line JS is auto-formatted across multiple numbered lines, with Original toggle back to 1 line.
@@ -220,6 +224,44 @@ test("the window of a tool call follows it: live output, then its record, with a
     await evaluate(`[...${dialog}.querySelectorAll('.tool-tabs > .bp6-tab-list [role=tab]')].find(tab=>tab.textContent==='Details').click()`);
     assert.equal(await wait(`${dialog}.querySelector('.tool-duration-detail')`), true);
     assert.match(await evaluate<string>(`${dialog}.querySelector('.tool-duration-detail').textContent`), /1\.0 s.*922 ms script.*excludes model thinking/u);
+
+    // Large JSON array with 1 multiline string + 5,000 numbers bounds rendered cards to 50 and lazily mounts closed card bodies.
+    const bigArrayJson = `["first\\nsecond",${Array.from({ length: 5000 }, (_, i) => i).join(",")}]`;
+    const bigExecResult = `Script completed · 12 ms · 1 call\nResult:\n\`\`\`json\n${bigArrayJson}\n\`\`\`\n`;
+    await evaluate(`toolFixture.record('130','131',${JSON.stringify({ kind: "ToolCall", phase: "Completed", name: "exec", timestamp: "2026-10-07T08:00:30Z", message: null,
+      command: null, workingDirectory: null, exitCode: null, error: null, arguments: { text: '{"code":"return arr;"}', length: 22, more: false },
+      output: { text: bigExecResult, length: bigExecResult.length, more: false }, diff: null, readFiles: [], modifiedFiles: [] })})`);
+    await show(
+      { ...call, name: "exec", activityId: "exec-big", offset: "130", phase: "Completed", timestamp: "2026-10-07T08:00:30Z",
+        tool: tool({ fields: [{ path: "arguments", text: '{"code":"return arr;"}', truncated: false }] }) },
+      { offset: "131", eventType: "contentCompleted", kind: "ToolOutput", contentId: "exec-big:output", parentActivityId: "exec-big", text: bigExecResult,
+        tool: tool({ output: "Script completed · 12 ms · 1 call", outputLines: 5, outputBytes: bigExecResult.length }) },
+    );
+    await evaluate(`[...${dialog}.querySelectorAll('.tool-tabs > .bp6-tab-list [role=tab]')].find(tab=>tab.textContent==='Console').click()`);
+    assert.equal(await wait(`${dialog}.querySelectorAll('.script-result-card').length===50`), true, "Large array is capped to 50 initial cards.");
+    assert.equal(await evaluate(`${dialog}.querySelectorAll('.script-result-card-body').length`), 3, "Closed cards lazily defer mounting their bodies.");
+    assert.match(await evaluate<string>(`${dialog}.querySelector('.script-result-more').textContent`), /Showing 50 of 5001 items/u);
+
+    // Reversed async completion identity-switch regression test: switching from call A (slow read) to call B (fast read)
+    // must never bleed call A's record into call B, even after call A resolves late.
+    await evaluate(`toolFixture.deferRecord('140', null); toolFixture.deferRecord('141', null); true`);
+    await show({ ...call, name: "lookup", activityId: "call-A", offset: "140", phase: "Completed",
+      tool: tool({ fields: [{ path: "result.content", text: "row-A", truncated: false }] }) });
+    assert.equal(await wait(`toolFixture.state.reads.includes('140||')`), true);
+    await show({ ...call, name: "lookup", activityId: "call-B", offset: "141", phase: "Completed",
+      tool: tool({ fields: [{ path: "result.content", text: "row-B", truncated: false }] }) });
+    assert.equal(await wait(`toolFixture.state.reads.includes('141||')`), true);
+    // Resolve call B first, then resolve call A late: call B's output must remain strictly call B's.
+    await evaluate(`toolFixture.resolveRecord('141', null, ${JSON.stringify({ kind: "ToolCall", phase: "Completed", name: "lookup", timestamp: "2026-10-07T08:00:31Z",
+      message: null, command: null, workingDirectory: null, exitCode: null, error: null, arguments: null,
+      output: { text: "full-output-B", length: 13, more: false }, diff: null, readFiles: [], modifiedFiles: [] })})`);
+    assert.equal(await wait(`${dialog}.querySelector('.tool-output')?.textContent==='full-output-B'`), true);
+    await evaluate(`toolFixture.resolveRecord('140', null, ${JSON.stringify({ kind: "ToolCall", phase: "Completed", name: "lookup", timestamp: "2026-10-07T08:00:30Z",
+      message: null, command: null, workingDirectory: null, exitCode: null, error: null, arguments: null,
+      output: { text: "stale-output-A", length: 14, more: false }, diff: null, readFiles: [], modifiedFiles: [] })})`);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(await evaluate(`${dialog}.querySelector('.tool-output')?.textContent`), "full-output-B", "Late async response from call A must not overwrite call B.");
+
     await evaluate(`${dialog}.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
     assert.equal(await wait(`!document.querySelector('dialog.tool-call-dialog')`), true);
 

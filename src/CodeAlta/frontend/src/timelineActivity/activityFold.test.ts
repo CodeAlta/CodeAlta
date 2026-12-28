@@ -196,4 +196,22 @@ test("activitySummary computes wall-clock tool execution time separately from to
   ]);
   if (parallel[1].kind !== "activity") return assert.fail("expected folded activity");
   assert.equal(activitySummary(parallel[1].groups).toolsDurationMs, 4000);
+
+  // Requested at 00:00:10 (approval queue), Started at 00:00:15, Completed at 00:00:16 -> 1s tool execution, not 6s.
+  const queued = fold([
+    prompt("0"),
+    { ...call("1", "q", "Requested"), timestamp: "2026-10-16T00:00:10Z" },
+    { ...call("2", "q", "Started"), timestamp: "2026-10-16T00:00:15Z" },
+    { ...call("3", "q", "Completed"), timestamp: "2026-10-16T00:00:16Z" },
+  ]);
+  if (queued[1].kind !== "activity") return assert.fail("expected folded activity");
+  assert.equal(activitySummary(queued[1].groups).toolsDurationMs, 1000);
+
+  // Ongoing live tool call includes elapsed duration up to `now`.
+  const live = fold([
+    prompt("0"),
+    { ...call("1", "run-now", "Started"), timestamp: "2026-10-16T00:00:20Z" },
+  ]);
+  if (live[1].kind !== "activity") return assert.fail("expected folded activity");
+  assert.equal(activitySummary(live[1].groups, undefined, Date.parse("2026-10-16T00:00:24Z")).toolsDurationMs, 4000);
 });

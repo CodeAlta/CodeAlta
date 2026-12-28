@@ -179,7 +179,7 @@ test("the records of a tool call make one row, with what its details and its liv
   assert.equal(running.timestamp, "2026-09-22T10:00:00Z", "The row stays where the call was requested.");
   const identity = running.toolCall!;
   assert.deepEqual([identity.providerId, identity.runId, identity.activityId, identity.kind, identity.name], ["provider", "run", "call", "ToolCall", "shell_command"]);
-  assert.deepEqual([identity.offset, identity.outputOffset, identity.startedAt, identity.endedAt], ["20", null, "2026-09-22T10:00:00Z", null]);
+  assert.deepEqual([identity.offset, identity.outputOffset, identity.startedAt, identity.endedAt], ["20", null, "2026-09-22T10:00:01Z", null]);
 
   const completed = entry({ ...base, offset: "40", phase: "Completed", timestamp: "2026-09-22T10:00:05Z" });
   const output = entry({ offset: "30", kind: "ToolOutput", parentActivityId: "call", text: "exit_code: 1",
@@ -190,10 +190,12 @@ test("the records of a tool call make one row, with what its details and its liv
   assert.equal(done.toolExitCode, 1);
   assert.equal(done.timestamp, "2026-09-22T10:00:00Z");
   assert.deepEqual([done.toolCall!.offset, done.toolCall!.outputOffset, done.toolCall!.startedAt, done.toolCall!.endedAt],
-    ["40", "30", "2026-09-22T10:00:00Z", "2026-09-22T10:00:05Z"]);
+    ["40", "30", "2026-09-22T10:00:01Z", "2026-09-22T10:00:05Z"]);
   assert.equal(done.toolSandbox ?? null, null);
   // The same records give the same row: a tile that did not change is not drawn again.
   assert.equal(buildTimelineItems([requested, started, output, completed])[0], done);
+  // When no Started event exists, startedAt falls back to Requested.
+  assert.equal(buildTimelineItems([requested, completed])[0].toolCall!.startedAt, "2026-09-22T10:00:00Z");
   // The note of the sandbox the command ran in, or outside of, goes with the row: its tile marks it.
   const outside = "[sandbox: workspace] The command ran outside the sandbox, as the user allowed.";
   const allowed = entry({ ...output, tool: { ...output.tool!, sandbox: outside } });

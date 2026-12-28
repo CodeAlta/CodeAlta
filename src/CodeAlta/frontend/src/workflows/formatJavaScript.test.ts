@@ -82,3 +82,71 @@ test("falls back safely to original source on unbalanced delimiters", () => {
   assert.equal(formatJavaScript(broken), broken);
   assert.equal(isCompactJavaScript(broken), false);
 });
+
+test("preserves JS semantics on tricky token boundaries, ASI newlines, comments, regexes, templates, and rest elements", () => {
+  // 1. Adjacent unary `- -x` and `+ +x` must not merge into `--x` / `++x`.
+  const doubleUnary = "let x=2;return - -x + + +x;";
+  const formattedUnary = formatJavaScript(doubleUnary);
+  assert.doesNotMatch(formattedUnary, /--x|\+\+x/u);
+  assert.equal(new Function(formattedUnary)(), 4);
+
+  // 2. ASI-significant newline after `return` must not be collapsed into `return { a };`.
+  const asiReturn = "const a=1;return\n{a};";
+  const formattedAsi = formatJavaScript(asiReturn);
+  assert.match(formattedAsi, /\breturn\n/u);
+  assert.equal(new Function(formattedAsi)(), undefined);
+
+  // 3. Line comment inside an array must keep its terminating newline so subsequent elements are not commented out.
+  const arrayComment = "const a=1;return [a, // comment\n2];";
+  const formattedComment = formatJavaScript(arrayComment);
+  assert.deepEqual(new Function(formattedComment)(), [1, 2]);
+
+  // 4. Token separation between numeric literal and `.` or keyword `in`.
+  const numTokens = 'return [1 .toString(), 2 in [0,1,2]];';
+  const formattedNum = formatJavaScript(numTokens);
+  assert.match(formattedNum, /1 \.toString\(\)/u);
+  assert.match(formattedNum, /2 in \[/u);
+  assert.deepEqual(new Function(formattedNum)(), ["1", true]);
+
+  // 5. Regex literal immediately following control-header `)` (`if (...) /re/`).
+  const controlRegex = 'if(true) return /foo bar/.test("foo bar");';
+  const controlRegexDirect = 'let ok=false;if(true) /foo bar/.test("foo bar")&&(ok=true);return ok;';
+  assert.match(formatJavaScript(controlRegex), /\/foo bar\//u);
+  const formattedControlDirect = formatJavaScript(controlRegexDirect);
+  assert.match(formattedControlDirect, /\/foo bar\//u);
+  assert.equal(new Function(formattedControlDirect)(), true);
+
+  // 6. Regex literal containing `}` inside template `${...}` interpolation.
+  const templateRegex = "return `${/[}]/.test('}') ? `a+b` : ''}`;";
+  const formattedTemplate = formatJavaScript(templateRegex);
+  assert.equal(new Function(formattedTemplate)(), "a+b");
+
+  // 7. Long destructuring with rest element must not receive a trailing comma.
+  const restArray = "const [firstLongName,secondLongName,thirdLongName,fourthLongName,...restItems]=[1,2,3,4,5,6];return restItems;";
+  const formattedRestArray = formatJavaScript(restArray);
+  assert.doesNotMatch(formattedRestArray, /\.\.\.restItems,/u);
+  assert.deepEqual(new Function(formattedRestArray)(), [5, 6]);
+
+  const restObj = "const {firstLongKey,secondLongKey,thirdLongKey,fourthLongKey,...restProps}={firstLongKey:1,secondLongKey:2,thirdLongKey:3,fourthLongKey:4,extra:9};return restProps;";
+  const formattedRestObj = formatJavaScript(restObj);
+  assert.doesNotMatch(formattedRestObj, /\.\.\.restProps,/u);
+  assert.deepEqual(new Function(formattedRestObj)(), { extra: 9 });
+});
+
+test("handles extreme nesting depths and tens of thousands of newlines safely in linear time", () => {
+  // 6,500 nested parens must fall back without stack overflow.
+  const deepParens = "(".repeat(6500) + "1" + ")".repeat(6500);
+  assert.equal(formatJavaScript(deepParens), deepParens);
+
+  // 12,000 nested template expressions must fall back without stack overflow.
+  const deepTemplates = "`${".repeat(12000) + "1" + "}`".repeat(12000);
+  assert.equal(formatJavaScript(deepTemplates), deepTemplates);
+
+  // 24,000 consecutive newlines must stay linear and fast (< 100ms).
+  const manyNewlines = "const a = 1;" + "\n".repeat(24000) + "return a;";
+  const start = performance.now();
+  const formatted = formatJavaScript(manyNewlines);
+  const elapsed = performance.now() - start;
+  assert.equal(formatted, "const a = 1;\nreturn a;");
+  assert.ok(elapsed < 200, `expected linear newline handling (< 200ms), took ${elapsed.toFixed(1)}ms`);
+});

@@ -173,11 +173,16 @@ internal sealed class WorkflowsService
         if (await _runs!.ReadDetailAsync(request.RunId).ConfigureAwait(false) is not { } detail) return new("not_found", null, [], null, null, null);
         IReadOnlyList<AgentWorkflowEvent> records;
         IReadOnlyList<WorkflowCallItem> calls = [];
+        int? totalCallCount = null;
         if (ReadHistory is not null)
         {
             var history = await ReadHistory(detail.Info.SessionId, cancellationToken).ConfigureAwait(false);
             records = history is null ? [] : [.. history.OfType<AgentWorkflowEvent>().Where(record => record.WorkflowRunId == request.RunId)];
-            calls = history is null ? [] : ProjectCalls(history, detail.Info.CallId);
+            if (history is not null)
+            {
+                calls = ProjectCalls(history, detail.Info.CallId, out var total);
+                if (total > 0) totalCallCount = total;
+            }
         }
         else
         {
@@ -186,33 +191,50 @@ internal sealed class WorkflowsService
 
         return new("ok", ItemOf(detail.Info), [.. records.Select(static record => new WorkflowRecordItem(record.Kind.ToString(), record.ChildSessionId ?? record.StepId,
                 record.Status, record.Markdown ?? record.Title ?? record.Message, (record.Markdown is null ? record : record with { Markdown = null }).ToJson(), record.Timestamp))],
-            detail.Source, detail.Result, CodeModeRunGraph.ToMermaid(CodeModeRunGraph.Read(records)), calls.Count > 0 ? calls : null);
+            detail.Source, detail.Result, CodeModeRunGraph.ToMermaid(CodeModeRunGraph.Read(records)), calls.Count > 0 ? calls : null, totalCallCount);
     }
 
     /// <summary>Projects the nested tool calls made under an <c>exec</c> call from the stored history of its session.</summary>
     internal static IReadOnlyList<WorkflowCallItem> ProjectCalls(IReadOnlyList<AgentEvent> history, string? callId)
+        => ProjectCalls(history, callId, out _);
+
+    /// <summary>
+    /// Projects at most <see cref="MaximumRunCalls"/> nested tool calls made under an <c>exec</c> call, bounding
+    /// collection upfront and reporting the total distinct nested call count in <paramref name="totalCallCount"/>.
+    /// </summary>
+    internal static IReadOnlyList<WorkflowCallItem> ProjectCalls(IReadOnlyList<AgentEvent> history, string? callId, out int totalCallCount)
     {
         ArgumentNullException.ThrowIfNull(history);
+        totalCallCount = 0;
         if (string.IsNullOrWhiteSpace(callId)) return [];
-        var order = new List<string>();
-        var calls = new Dictionary<string, (AgentActivityEvent First, AgentActivityEvent Last)>(StringComparer.Ordinal);
+        var order = new List<string>(Math.Min(16, MaximumRunCalls));
+        var calls = new Dictionary<string, (AgentActivityEvent First, AgentActivityEvent? Started, AgentActivityEvent Last)>(StringComparer.Ordinal);
+        HashSet<string>? overflowIds = null;
         foreach (var @event in history)
         {
             if (@event is not AgentActivityEvent activity || string.IsNullOrEmpty(activity.ActivityId)
                 || !string.Equals(activity.ParentActivityId, callId, StringComparison.Ordinal)
                 || string.Equals(activity.ActivityId, callId, StringComparison.Ordinal))
                 continue;
-            if (!calls.TryGetValue(activity.ActivityId, out var existing))
+            if (calls.TryGetValue(activity.ActivityId, out var existing))
+            {
+                var started = existing.Started ?? (IsActiveStart(activity.Phase) ? activity : null);
+                var last = !IsTerminal(existing.Last.Phase) || IsTerminal(activity.Phase) ? activity : existing.Last;
+                calls[activity.ActivityId] = (existing.First, started, last);
+            }
+            else if (order.Count < MaximumRunCalls)
             {
                 order.Add(activity.ActivityId);
-                calls[activity.ActivityId] = (activity, activity);
+                calls[activity.ActivityId] = (activity, IsActiveStart(activity.Phase) ? activity : null, activity);
             }
-            else if (!IsTerminal(existing.Last.Phase) || IsTerminal(activity.Phase))
+            else
             {
-                calls[activity.ActivityId] = (existing.First, activity);
+                overflowIds ??= new HashSet<string>(StringComparer.Ordinal);
+                overflowIds.Add(activity.ActivityId);
             }
         }
 
+        totalCallCount = order.Count + (overflowIds?.Count ?? 0);
         if (order.Count == 0) return [];
         var outputs = new Dictionary<string, AgentContentCompletedEvent>(StringComparer.Ordinal);
         foreach (var @event in history)
@@ -224,53 +246,116 @@ internal sealed class WorkflowsService
             }
         }
 
-        var result = new List<WorkflowCallItem>(Math.Min(order.Count, MaximumRunCalls));
+        var result = new List<WorkflowCallItem>(order.Count);
         var remainingBudget = MaximumTotalCallCharacters;
         foreach (var activityId in order)
         {
-            if (result.Count >= MaximumRunCalls) break;
-            var (first, last) = calls[activityId];
+            var (first, started, last) = calls[activityId];
             outputs.TryGetValue(activityId, out var output);
-            var parts = AgentToolCallProjection.Project(last, output);
-            var firstParts = ReferenceEquals(first, last) ? parts : AgentToolCallProjection.Project(first, null);
-            var command = parts.Command ?? firstParts.Command;
             var summary = AgentToolCallProjection.Subject(last) ?? AgentToolCallProjection.Subject(first);
+            var isCommand = (AgentToolCallProjection.CommandLine(last) ?? AgentToolCallProjection.CommandLine(first)) is not null;
             var stepId = AgentToolCallProjection.Text(last.Details, "script", "stepId") ?? AgentToolCallProjection.Text(first.Details, "script", "stepId");
-            var exitCode = parts.ExitCode ?? ShellCommandResult.Parse(output?.Content)?.ExitCode;
-            var name = parts.Name ?? firstParts.Name ?? last.Kind.ToString();
-            var error = last.Phase == AgentActivityPhase.Failed ? parts.Error ?? last.Message : null;
-            var budgetedCommand = TakeBudget(command, MaximumCallTextLength, ref remainingBudget);
-            var budgetedArgs = TakeBudget(parts.Arguments ?? firstParts.Arguments, MaximumCallTextLength, ref remainingBudget);
-            var budgetedOutput = TakeBudget(parts.Output, MaximumCallTextLength, ref remainingBudget);
-            var budgetedDiff = TakeBudget(parts.Diff, MaximumCallTextLength, ref remainingBudget);
+            var name = last.Name is { Length: > 0 } lastName ? lastName
+                : first.Name is { Length: > 0 } firstName ? firstName
+                : AgentToolCallProjection.Text(last.Details, "toolName") ?? AgentToolCallProjection.Text(last.Details, "mcpToolName")
+                  ?? AgentToolCallProjection.Text(last.Details, "tool") ?? last.Kind.ToString();
+            var error = last.Phase == AgentActivityPhase.Failed
+                ? AgentToolCallProjection.Text(last.Details, "result", "error") ?? AgentToolCallProjection.Text(last.Details, "error", "message") ?? last.Message
+                : null;
+            var workingDirectory = AgentToolCallProjection.Text(last.Details, "cwd") ?? AgentToolCallProjection.Text(last.Details, "arguments", "workdir")
+                ?? AgentToolCallProjection.Text(last.Details, "arguments", "cwd") ?? AgentToolCallProjection.Text(last.Details, "input", "cwd")
+                ?? AgentToolCallProjection.Text(first.Details, "cwd") ?? AgentToolCallProjection.Text(first.Details, "arguments", "workdir")
+                ?? AgentToolCallProjection.Text(first.Details, "arguments", "cwd") ?? AgentToolCallProjection.Text(first.Details, "input", "cwd");
+            var exitCode = Number(last.Details, "exitCode") ?? Number(last.Details, "exit_code") ?? Number(last.Details, "result", "exitCode")
+                ?? ShellCommandResult.Parse(output?.Content)?.ExitCode;
+            var startedAt = started?.Timestamp ?? (!IsTerminal(first.Phase) ? first.Timestamp : (DateTimeOffset?)null);
+            var endedAt = IsTerminal(last.Phase) ? last.Timestamp : (DateTimeOffset?)null;
+
+            string? budgetedCommand = null;
+            string? budgetedArgs = null;
+            string? budgetedOutput = null;
+            string? budgetedDiff = null;
+            var argumentsTruncated = false;
+            var outputTruncated = false;
+
+            if (remainingBudget > 0)
+            {
+                var parts = AgentToolCallProjection.Project(last, output);
+                var firstParts = ReferenceEquals(first, last) ? parts : AgentToolCallProjection.Project(first, null);
+                var command = parts.Command ?? firstParts.Command;
+                var rawArgs = parts.Arguments ?? firstParts.Arguments;
+                var rawOutput = parts.Output;
+                workingDirectory ??= parts.WorkingDirectory ?? firstParts.WorkingDirectory;
+                exitCode ??= parts.ExitCode;
+                budgetedCommand = TakeBudget(command, MaximumCallTextLength, ref remainingBudget, out _);
+                budgetedArgs = TakeBudget(rawArgs, MaximumCallTextLength, ref remainingBudget, out argumentsTruncated);
+                budgetedOutput = TakeBudget(rawOutput, MaximumCallTextLength, ref remainingBudget, out outputTruncated);
+                budgetedDiff = TakeBudget(parts.Diff, MaximumCallTextLength, ref remainingBudget, out _);
+            }
+            else
+            {
+                // Aggregate payload budget is exhausted: skip materializing payloads, but record when arguments/output existed.
+                argumentsTruncated = HasPayload(last.Details, "arguments") || HasPayload(last.Details, "input")
+                    || HasPayload(first.Details, "arguments") || HasPayload(first.Details, "input");
+                outputTruncated = !string.IsNullOrEmpty(output?.Content)
+                    || HasPayload(last.Details, "aggregatedOutput") || HasPayload(last.Details, "result", "items")
+                    || HasPayload(last.Details, "result", "content") || HasPayload(last.Details, "output", "body")
+                    || HasPayload(last.Details, "output") || HasPayload(last.Details, "result");
+            }
+
             result.Add(new WorkflowCallItem(
-                activityId,
-                name,
+                BoundText(activityId, 256) ?? activityId,
+                BoundText(name, 256) ?? name,
                 last.Phase.ToString().ToLowerInvariant(),
-                stepId,
+                BoundText(stepId, 256),
                 BoundText(SingleLine(summary), 256),
-                (AgentToolCallProjection.CommandLine(last) ?? AgentToolCallProjection.CommandLine(first)) is not null,
+                isCommand,
                 budgetedCommand,
-                parts.WorkingDirectory ?? firstParts.WorkingDirectory,
+                BoundText(workingDirectory, 1024),
                 exitCode,
                 BoundText(error, 1024),
                 budgetedArgs,
                 budgetedOutput,
                 budgetedDiff,
-                IsTerminal(first.Phase) ? null : first.Timestamp,
-                IsTerminal(last.Phase) ? last.Timestamp : null));
+                startedAt,
+                endedAt,
+                argumentsTruncated,
+                outputTruncated));
         }
 
         return result;
 
-        static string? TakeBudget(string? value, int perFieldLimit, ref int remaining)
+        static string? TakeBudget(string? value, int perFieldLimit, ref int remaining, out bool truncated)
         {
-            if (string.IsNullOrEmpty(value) || remaining <= 0) return null;
+            truncated = false;
+            if (string.IsNullOrEmpty(value)) return null;
+            if (remaining <= 0)
+            {
+                truncated = true;
+                return null;
+            }
+
             var limit = Math.Min(perFieldLimit, remaining);
+            if (value.Length <= limit)
+            {
+                remaining -= value.Length;
+                return value;
+            }
+
+            truncated = true;
             var bounded = BoundText(value, limit);
             remaining -= bounded?.Length ?? 0;
             return bounded;
         }
+
+        static bool HasPayload(JsonElement? details, params string[] path)
+            => AgentToolCallProjection.Value(details, path) is { } value && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+
+        static int? Number(JsonElement? details, params string[] path)
+            => AgentToolCallProjection.Value(details, path) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var number) ? number : null;
+
+        static bool IsActiveStart(AgentActivityPhase phase)
+            => phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed or AgentActivityPhase.Selected;
 
         static bool IsTerminal(AgentActivityPhase phase)
             => phase is AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled;
@@ -289,8 +374,11 @@ internal sealed class WorkflowsService
         static string? BoundText(string? value, int limit)
         {
             if (string.IsNullOrEmpty(value) || value.Length <= limit) return value;
-            var length = char.IsHighSurrogate(value[limit - 1]) ? limit - 1 : limit;
-            return value[..length] + "…";
+            if (limit <= 0) return string.Empty;
+            if (limit == 1) return "…";
+            var keep = limit - 1;
+            if (char.IsHighSurrogate(value[keep - 1])) keep--;
+            return value[..keep] + "…";
         }
     }
 
@@ -449,13 +537,14 @@ internal sealed record WorkflowRunDetailRequest(string? ExpectedEpoch, string Ru
 /// <param name="Result">What its session was given once it ended, or null.</param>
 /// <param name="Mermaid">Its graph as a Mermaid flowchart, as <c>alta workflow show --format mermaid</c> writes it.</param>
 /// <param name="Calls">The nested tool calls made by the run's <c>exec</c> call, when its session history has them.</param>
+/// <param name="TotalCallCount">The total number of distinct nested calls made by the run's <c>exec</c> call, including any beyond <see cref="WorkflowsService.MaximumRunCalls"/>.</param>
 internal sealed record WorkflowRunDetailResponse(string Status, WorkflowRunItem? Run, IReadOnlyList<WorkflowRecordItem> Records, string? Source, string? Result, string? Mermaid,
-    IReadOnlyList<WorkflowCallItem>? Calls = null);
+    IReadOnlyList<WorkflowCallItem>? Calls = null, int? TotalCallCount = null);
 
 /// <summary>A nested tool call made by a script run, projected from the session history for inspection in the run tab.</summary>
 internal sealed record WorkflowCallItem(string ActivityId, string Name, string Phase, string? StepId, string? Summary, bool IsCommand,
     string? Command, string? WorkingDirectory, int? ExitCode, string? Error, string? Arguments, string? Output, string? Diff,
-    DateTimeOffset? StartedAt, DateTimeOffset? EndedAt);
+    DateTimeOffset? StartedAt, DateTimeOffset? EndedAt, bool ArgumentsTruncated = false, bool OutputTruncated = false);
 
 /// <summary>A record of a run, as a row of the history of its session gives it to its card.</summary>
 /// <param name="Kind">What happened: <c>StepsDeclared</c>, <c>StepStarted</c>, <c>SessionEnded</c>...</param>

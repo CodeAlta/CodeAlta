@@ -318,9 +318,16 @@ test("the run tab for a simple exec script shows expandable calls, formatted dec
   await withCanvas(async page => {
     await page.evaluate(`runFixture.theme(false); runFixture.renderTab(true)`);
     await page.until(`!!document.querySelector('.workflow-run-tab .script-call-toggle')`, "the calls section rendered");
+    assert.match(await page.evaluate<string>(`document.querySelector('.workflow-run-tab .script-calls-counts').textContent`), /Showing 2 of 450 calls/u);
     assert.equal(await page.evaluate(`document.querySelector('.script-call-summary').textContent`), "blood show std.sys.Host | head -25");
     await page.click(".script-call-toggle");
     await page.until(`document.querySelector('.script-call-detail .script-value-text')?.textContent.includes('2 | pub layer Host')`, "nested call expanded with decoded stdout");
+    // Second call has budget-omitted payloads: must show size-limit notice, never "No output".
+    await page.click(".script-call-toggle", 1);
+    await page.until(`document.querySelectorAll('.script-call-detail').length === 2`, "second call expanded");
+    const omittedText = await page.evaluate<string>(`document.querySelectorAll('.script-call-detail')[1].textContent`);
+    assert.match(omittedText, /Output omitted due to size limit/u);
+    assert.doesNotMatch(omittedText, /No output/u);
     assert.equal(await page.evaluate(`document.querySelector('.workflow-run-tab .script-result-viewer .script-value-text').textContent`), "1 | namespace std;\n2 | pub layer Host");
     assert.equal(await page.evaluate(`document.querySelector('.workflow-run-source').dataset.format`), "formatted");
     assert.ok(await page.evaluate<number>(`document.querySelectorAll('.workflow-run-source .tool-code-line').length`) >= 6, "compact script pretty-printed in the run tab");

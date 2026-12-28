@@ -100,10 +100,10 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
   const { groups, entryTypes, expanded, live, images = false, onToggle, ...context } = props;
   const { t } = useShellLanguage();
   const backgroundCalls = useContext(BackgroundCallsContext);
-  const summary = activitySummary(groups, backgroundCalls);
   // The pane of a tab nobody sees has no clock.
   const observing = useContext(PaneObservingContext);
   const now = useNow(live && observing);
+  const summary = activitySummary(groups, backgroundCalls, live ? now : undefined);
   const bodyId = useId();
   const duration = activityDuration((live ? Math.max(now, summary.endedAt) : summary.endedAt) - summary.startedAt);
   const durationTitle = !duration ? undefined

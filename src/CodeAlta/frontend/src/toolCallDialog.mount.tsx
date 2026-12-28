@@ -16,6 +16,7 @@ import type { BackgroundTask } from "./backgroundTasks";
 type OutputItem = { status: string; text: string; start: string; total: string; isReset: boolean; isComplete: boolean };
 const state = { closed: 0, opened: [] as string[], reads: [] as string[], injected: 0, copied: "", stopped: [] as string[], jobReads: [] as string[], jobAvailable: true };
 const records = new Map<string, unknown>();
+const deferredReads = new Map<string, { promise: Promise<unknown>; resolve(value: unknown): void }>();
 // One channel per observed call: `push` delivers an item to the page.
 const channels = new Map<string, { push(item: OutputItem): void }>();
 const outputs = createToolOutputStore(async request => {
@@ -28,8 +29,11 @@ const outputs = createToolOutputStore(async request => {
   }) };
 }).session("epoch", "session");
 const reader = createToolCallCache(async request => {
-  state.reads.push(`${request.offset}|${request.outputOffset ?? ""}|${request.part ?? ""}`);
-  return records.get(`${request.offset}|${request.outputOffset ?? ""}`) ?? { status: "missing_record", call: null, text: null };
+  const key = `${request.offset}|${request.outputOffset ?? ""}`;
+  state.reads.push(`${key}|${request.part ?? ""}`);
+  const deferred = deferredReads.get(key);
+  if (deferred) return deferred.promise;
+  return records.get(key) ?? { status: "missing_record", call: null, text: null };
 }).reader("epoch", "session");
 
 const entry = (values: Partial<HistoryEntry>): HistoryEntry => ({ offset: "1", sessionId: "session", providerId: "provider", runId: "run", activityId: null,
@@ -67,6 +71,16 @@ Object.assign(window, { toolFixture: { state,
   jobs(tasks: readonly BackgroundTask[]) { flushSync(() => { show!(null); showJobs!(tasks); }); },
   close() { flushSync(() => show!(null)); },
   record(offset: string, outputOffset: string | null, call: object) { records.set(`${offset}|${outputOffset ?? ""}`, { status: "ok", text: null, call }); },
+  deferRecord(offset: string, outputOffset: string | null) {
+    let resolve!: (value: unknown) => void;
+    const promise = new Promise<unknown>(res => { resolve = res; });
+    deferredReads.set(`${offset}|${outputOffset ?? ""}`, { promise, resolve });
+  },
+  resolveRecord(offset: string, outputOffset: string | null, call: object) {
+    const key = `${offset}|${outputOffset ?? ""}`;
+    deferredReads.get(key)?.resolve({ status: "ok", text: null, call });
+    deferredReads.delete(key);
+  },
   push(activityId: string, item: Partial<OutputItem>) {
     channels.get(activityId)!.push({ status: "ok", text: "", start: "0", total: "0", isReset: false, isComplete: false, ...item });
   },

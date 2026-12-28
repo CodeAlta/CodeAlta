@@ -148,9 +148,12 @@ export function RunTab({ api, epoch, runId, visible, onActivate, onGone, write =
     workingDirectory: call.workingDirectory ?? null,
     exitCode: call.exitCode ?? null,
     arguments: call.arguments ?? null,
+    argumentsPartial: call.argumentsTruncated,
     output: call.output ?? null,
+    outputPartial: call.outputTruncated,
     diff: call.diff ?? null,
   })), [detail?.calls]);
+  const totalCallCount = detail?.totalCallCount ?? scriptCalls.length;
   const bars = useMemo(() => run ? timelineBars(run, now) : [], [run, now]);
   const states = useMemo(() => Object.fromEntries(timelineStates.map(state => [state, t(graphStateLabel(state))])) as Record<GraphState, string>, [t]);
   const colors = useStateColors();
@@ -216,8 +219,8 @@ export function RunTab({ api, epoch, runId, visible, onActivate, onGone, write =
       <Chart option={option} ariaLabel={t("Timeline of the steps and sessions of the run")} height={Math.min(560, 64 + bars.length * 24)} visible={visible} onSelect={select} />
     </section>}
     {scriptCalls.length > 0 && <section className="workflow-run-section">
-      <h3>{t("Calls")}<span className="count">{scriptCalls.length}</span></h3>
-      <ScriptCalls calls={scriptCalls} expandable />
+      <h3>{t("Calls")}<span className="count">{totalCallCount}</span></h3>
+      <ScriptCalls calls={scriptCalls} totalCalls={totalCallCount > scriptCalls.length ? totalCallCount : undefined} expandable />
     </section>}
     {run.presented && run.presented.length > 0 && <section className="workflow-run-section">
       <h3>{t("Presented")}</h3>

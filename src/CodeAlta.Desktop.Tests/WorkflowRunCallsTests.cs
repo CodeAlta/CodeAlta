@@ -77,4 +77,46 @@ public sealed class WorkflowRunCallsTests
         Assert.AreEqual(0, WorkflowsService.ProjectCalls([], null).Count);
         Assert.AreEqual(0, WorkflowsService.ProjectCalls([], "  ").Count);
     }
+
+    [TestMethod]
+    public void ProjectCalls_EnforcesCallCap_PayloadBudget_TruncationFlags_AndEllipsisBounds()
+    {
+        var start = new DateTimeOffset(2026, 12, 25, 23, 0, 0, TimeSpan.Zero);
+        ModelProviderId provider = new("codex");
+        var runId = new AgentRunId("turn-1");
+        var events = new List<AgentEvent>();
+
+        // 250 calls exceeds MaximumRunCalls (200); large outputs exhaust MaximumTotalCallCharacters (512 KiB).
+        var hugeText = new string('a', 40_000);
+        var longSummary = new string('s', 400);
+        for (var i = 0; i < 250; i++)
+        {
+            var id = $"exec-1/{i}";
+            var details = JsonSerializer.SerializeToElement(new { arguments = new { command = i == 0 ? longSummary : $"cmd-{i}" } });
+            // Requested at t=0, Started at t=+5s, Completed at t=+6s -> StartedAt must prefer Started (+5s), not Requested.
+            events.Add(new AgentActivityEvent(provider, "s1", start, runId, AgentActivityKind.ToolCall, AgentActivityPhase.Requested, id, "exec-1", "shell_command", null, details));
+            events.Add(new AgentActivityEvent(provider, "s1", start.AddSeconds(5), runId, AgentActivityKind.ToolCall, AgentActivityPhase.Started, id, "exec-1", "shell_command", null, details));
+            events.Add(new AgentActivityEvent(provider, "s1", start.AddSeconds(6), runId, AgentActivityKind.ToolCall, AgentActivityPhase.Completed, id, "exec-1", "shell_command", null, details));
+            events.Add(new AgentContentCompletedEvent(provider, "s1", start.AddSeconds(6), runId, AgentContentKind.ToolOutput, $"{id}:output", id, hugeText, null));
+        }
+
+        var calls = WorkflowsService.ProjectCalls(events, "exec-1", out var totalCallCount);
+
+        Assert.AreEqual(WorkflowsService.MaximumRunCalls, calls.Count);
+        Assert.AreEqual(250, totalCallCount, "total distinct nested calls must be reported even when capped");
+        // Ellipsis must fit inside the 256-char summary bound and 32 KiB per-field bound.
+        Assert.AreEqual(256, calls[0].Summary!.Length);
+        Assert.IsTrue(calls[0].Summary!.EndsWith('…'));
+        Assert.AreEqual(WorkflowsService.MaximumCallTextLength, calls[0].Output!.Length);
+        Assert.IsTrue(calls[0].OutputTruncated);
+        Assert.AreEqual(start.AddSeconds(5), calls[0].StartedAt, "StartedAt must use Started timestamp rather than Requested queuing time");
+        Assert.AreEqual(start.AddSeconds(6), calls[0].EndedAt);
+
+        // Once the aggregate payload budget is exhausted, later calls omit payloads and flag OutputTruncated = true.
+        var last = calls[^1];
+        Assert.IsNull(last.Output);
+        Assert.IsTrue(last.OutputTruncated, "calls whose output was omitted due to aggregate budget must set OutputTruncated");
+        Assert.IsNull(last.Arguments);
+        Assert.IsTrue(last.ArgumentsTruncated, "calls whose arguments were omitted due to aggregate budget must set ArgumentsTruncated");
+    }
 }

@@ -15,7 +15,7 @@ export function ScriptSource({ source, className, showCopy = false }: { source: 
   const normalized = useMemo(() => source.replace(/\r\n?/gu, "\n").replace(/\n$/u, ""), [source]);
   const formatted = useMemo(() => formatJavaScript(source), [source]);
   const canFormat = formatted !== normalized;
-  const defaultFormatted = useMemo(() => canFormat && isCompactJavaScript(source), [canFormat, source]);
+  const defaultFormatted = useMemo(() => canFormat && isCompactJavaScript(source, formatted), [canFormat, source, formatted]);
   const [override, setOverride] = useState<{ source: string; mode: ScriptSourceMode } | null>(null);
   const mode: ScriptSourceMode = !canFormat ? "original"
     : override?.source === source ? override.mode

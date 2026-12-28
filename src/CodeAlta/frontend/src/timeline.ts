@@ -248,7 +248,7 @@ export function externalOrigin(contentId: string | null | undefined): ExternalOr
 // refreshed. Remembering the item of a record keeps a long timeline cheap to rebuild and lets its rows
 // see that nothing changed.
 const presented = new WeakMap<HistoryEntry, TimelineItem>();
-const folded = new WeakMap<HistoryEntry, { first: HistoryEntry; output: HistoryEntry | undefined; scriptCalls: ReadonlyArray<ScriptCall> | undefined;
+const folded = new WeakMap<HistoryEntry, { first: HistoryEntry; started: HistoryEntry | null; output: HistoryEntry | undefined; scriptCalls: ReadonlyArray<ScriptCall> | undefined;
   scriptRun: ScriptRun | undefined; item: TimelineItem }>();
 function presentedItem(entry: HistoryEntry): TimelineItem {
   let item = presented.get(entry);
@@ -262,13 +262,17 @@ export function buildTimelineItems(entries: HistoryResponse["entries"]): Timelin
     .filter(entry => entry.eventType === "contentCompleted" && entry.contentId)
     .map(entry => contentKey(entry)));
   // The records of one call (requested, started, ended) make one row: its newest record, where its first one is.
-  const calls = new Map<string, { first: HistoryEntry; last: HistoryEntry }>();
+  // Keep the first active `Started` record separately so execution duration excludes `Requested` queuing/approval wait.
+  const calls = new Map<string, { first: HistoryEntry; started: HistoryEntry | null; last: HistoryEntry }>();
   for (const entry of entries) {
     if (entry.eventType !== "activity" || !entry.activityId) continue;
     const key = activityKey(entry), call = calls.get(key);
-    if (!call) calls.set(key, { first: entry, last: entry });
-    // A record that ended the call is not replaced by a late report of its start.
-    else if (!isTerminalPhase(call.last.phase) || isTerminalPhase(entry.phase)) call.last = entry;
+    if (!call) calls.set(key, { first: entry, started: isActiveStartPhase(entry.phase) ? entry : null, last: entry });
+    else {
+      if (!call.started && isActiveStartPhase(entry.phase)) call.started = entry;
+      // A record that ended the call is not replaced by a late report of its start.
+      if (!isTerminalPhase(call.last.phase) || isTerminalPhase(entry.phase)) call.last = entry;
+    }
   }
   const outputs = new Map<string, HistoryEntry>();
   const nestedOutputs = new Map<string, HistoryEntry>();
@@ -335,7 +339,7 @@ export function buildTimelineItems(entries: HistoryResponse["entries"]): Timelin
       continue;
     }
     if (children.nested.has(call.first)) continue;
-    if (entry === call.first) result.push(callItem(call.first, call.last, outputs.get(activityKey(entry)), children.of.get(activityKey(entry)),
+    if (entry === call.first) result.push(callItem(call.first, call.started, call.last, outputs.get(activityKey(entry)), children.of.get(activityKey(entry)),
       runRecords.get(JSON.stringify([entry.sessionId, entry.activityId]))));
   }
   return result.filter(item => item.category !== "reasoning" || !!item.markdown?.trim());
@@ -344,11 +348,11 @@ export function buildTimelineItems(entries: HistoryResponse["entries"]): Timelin
 // The row of a call: what its newest record says, at the time of its first one, with the output record of the
 // call when there is one. A typed completed output belongs to this exact session/provider/run/activity; a
 // bounded preview or retained streaming deltas are never counted as a total.
-function callItem(first: HistoryEntry, last: HistoryEntry, output: HistoryEntry | undefined, scriptCalls?: ReadonlyArray<ScriptCall>,
+function callItem(first: HistoryEntry, started: HistoryEntry | null, last: HistoryEntry, output: HistoryEntry | undefined, scriptCalls?: ReadonlyArray<ScriptCall>,
   runRecords?: ReadonlyArray<HistoryEntry>): TimelineItem {
   const scriptRun = runRecords ? scriptRunOf(runRecords) : undefined;
   const known = folded.get(last);
-  if (known && known.first === first && known.output === output && sameScriptCalls(known.scriptCalls, scriptCalls) && known.scriptRun === scriptRun) return known.item;
+  if (known && known.first === first && known.started === started && known.output === output && sameScriptCalls(known.scriptCalls, scriptCalls) && known.scriptRun === scriptRun) return known.item;
   const base = presentedItem(last);
   const attached = output?.tool ? output : undefined;
   const title = scriptTitleOf(first, last);
@@ -359,15 +363,16 @@ function callItem(first: HistoryEntry, last: HistoryEntry, output: HistoryEntry 
   const toolDenial = base.category === "tool"
     ? toolDenialOf(base.toolPhase, exitCode, toolFields, base.markdown, attached?.text, attached?.tool!.output, base.toolOutput)
     : undefined;
+  const startedAt = started?.timestamp ?? (isTerminalPhase(first.phase) ? null : first.timestamp);
   // A script reads by its title, under the name of its tool.
   const item: TimelineItem = { ...base, timestamp: first.timestamp, ...scriptCalls ? { scriptCalls } : {}, ...scriptRun ? { scriptRun } : {},
     ...title ? { scriptTitle: title, summary: title, summaryIsCode: false } : {},
     toolCall: base.toolCall && { ...base.toolCall, outputOffset: attached?.offset ?? null, images: projectTimelineImages(attached?.images),
-      startedAt: isTerminalPhase(first.phase) ? null : first.timestamp, endedAt: isTerminalPhase(last.phase) ? last.timestamp : null },
+      startedAt, endedAt: isTerminalPhase(last.phase) ? last.timestamp : null },
     ...attached ? { toolOutput: attached.tool!.output, toolOutputLines: attached.tool!.outputLines, toolOutputBytes: attached.tool!.outputBytes,
       toolExitCode: exitCode, toolSandbox: attached.tool!.sandbox ?? base.toolSandbox, toolFields } : {},
     toolDenial };
-  folded.set(last, { first, output, scriptCalls, scriptRun, item });
+  folded.set(last, { first, started, output, scriptCalls, scriptRun, item });
   return item;
 }
 
@@ -525,7 +530,7 @@ export function scriptRunOf(records: ReadonlyArray<ScriptRunRecord>, runId?: str
 // The calls of scripts, and the call each belongs to. A call names the call that ran its script as its parent; a call
 // made after the run of its parent ended (the script went on in the background) has no run, so the parent is found by
 // its session, its provider and its identifier.
-function scriptChildren(calls: ReadonlyMap<string, { first: HistoryEntry; last: HistoryEntry }>, outputs?: ReadonlyMap<string, HistoryEntry>) {
+function scriptChildren(calls: ReadonlyMap<string, { first: HistoryEntry; started: HistoryEntry | null; last: HistoryEntry }>, outputs?: ReadonlyMap<string, HistoryEntry>) {
   const owners = new Map<string, string>();
   for (const [key, call] of calls) owners.set(JSON.stringify([call.first.sessionId, call.first.providerId, call.first.activityId]), key);
   const nested = new Set<HistoryEntry>();
@@ -539,18 +544,17 @@ function scriptChildren(calls: ReadonlyMap<string, { first: HistoryEntry; last: 
     let list = of.get(owner);
     if (!list) of.set(owner, list = []);
     const output = outputs?.get(activityKey(call.last)) ?? outputs?.get(activityKey(call.first));
-    list.push(scriptCall(call.first, call.last, output));
+    list.push(scriptCall(call.first, call.started, call.last, output));
   }
   return { nested, of };
 }
 
-const scriptCalls = new WeakMap<HistoryEntry, { first: HistoryEntry; output: HistoryEntry | undefined; call: ScriptCall }>();
-function scriptCall(first: HistoryEntry, last: HistoryEntry, output?: HistoryEntry): ScriptCall {
+const scriptCalls = new WeakMap<HistoryEntry, { first: HistoryEntry; started: HistoryEntry | null; output: HistoryEntry | undefined; call: ScriptCall }>();
+function scriptCall(first: HistoryEntry, started: HistoryEntry | null, last: HistoryEntry, output?: HistoryEntry): ScriptCall {
   const known = scriptCalls.get(last);
-  if (known && known.first === first && known.output === output) return known.call;
+  if (known && known.first === first && known.started === started && known.output === output) return known.call;
   const lastDetails = parseDetails(last.details);
   const firstDetails = last === first ? lastDetails : parseDetails(first.details);
-  const details = lastDetails ?? firstDetails;
   const phase = last.phase?.toLowerCase() ?? null;
   const fieldOf = (entry: HistoryEntry, ...paths: string[]) => {
     for (const path of paths) {
@@ -562,12 +566,12 @@ function scriptCall(first: HistoryEntry, last: HistoryEntry, output?: HistoryEnt
   const argsField = fieldOf(last, "arguments", "input") ?? fieldOf(first, "arguments", "input");
   const argsText = argsField?.text ?? rawJsonAt(lastDetails, "arguments") ?? rawJsonAt(firstDetails, "arguments")
     ?? rawJsonAt(lastDetails, "input") ?? rawJsonAt(firstDetails, "input");
+  const parsedArgs = parseDetails(argsText);
   const outputField = fieldOf(last, "content", "aggregatedOutput", "result.content", "output.body", "result.detailedContent", "output", "result");
   const diffField = fieldOf(last, "diff");
   const presentation = toolPresentation(last, lastDetails);
   const firstPresentation = last === first ? presentation : toolPresentation(first, firstDetails);
-  const summary = last.tool?.primary ?? first.tool?.primary ?? presentation.primary ?? firstPresentation.primary ?? argumentsPreview(argsText);
-  const parsedArgs = parseDetails(argsText);
+  const summary = last.tool?.primary ?? first.tool?.primary ?? presentation.primary ?? firstPresentation.primary ?? argumentsPreview(parsedArgs);
   const explicitCommand = fieldOf(last, "command")?.text ?? fieldOf(first, "command")?.text
     ?? stringAt(lastDetails, "command") ?? stringAt(lastDetails, "arguments", "command")
     ?? stringAt(firstDetails, "command") ?? stringAt(firstDetails, "arguments", "command")
@@ -579,12 +583,13 @@ function scriptCall(first: HistoryEntry, last: HistoryEntry, output?: HistoryEnt
     ?? stringAt(parsedArgs, "workdir") ?? stringAt(parsedArgs, "cwd");
   const outputText = output?.text ?? outputField?.text ?? null;
   const outputPartial = output ? (output.textTruncated || output.bodyOmitted) : (outputField?.truncated ?? false);
+  const startedAt = started?.timestamp ?? (isTerminalPhase(first.phase) ? null : first.timestamp);
   const call: ScriptCall = {
     key: last.offset,
     activityId: last.activityId!,
     name: last.name?.trim() || friendly(last.kind || "Tool"),
     phase,
-    startedAt: isTerminalPhase(first.phase) ? null : first.timestamp,
+    startedAt,
     endedAt: isTerminalPhase(last.phase) ? last.timestamp : null,
     stepId: stringAt(lastDetails, "script", "stepId") ?? stringAt(firstDetails, "script", "stepId"),
     error: phase === "failed" ? last.text?.trim() || null : null,
@@ -601,7 +606,7 @@ function scriptCall(first: HistoryEntry, last: HistoryEntry, output?: HistoryEnt
     outputPartial,
     diff: diffField?.text ?? null,
   };
-  scriptCalls.set(last, { first, output, call });
+  scriptCalls.set(last, { first, started, output, call });
   return call;
 }
 
@@ -613,23 +618,19 @@ function rawJsonAt(root: JsonObject | null, property: string): string | null {
   try { return JSON.stringify(value); } catch { return null; }
 }
 
-function argumentsPreview(argsText: string | null | undefined): string | null {
-  if (!argsText) return null;
-  try {
-    const parsed: unknown = JSON.parse(argsText);
-    if (!isObject(parsed)) return null;
-    for (const key of ["command", "query", "pattern", "path", "url", "prompt"]) {
-      const value = parsed[key];
-      if (typeof value === "string" && value.trim()) return firstUsefulLine(value);
-    }
-    const parts: string[] = [];
-    for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === "string" && value.trim()) parts.push(`${key}: ${value.trim().slice(0, 64)}`);
-      else if (typeof value === "number" || typeof value === "boolean") parts.push(`${key}: ${String(value)}`);
-      if (parts.join(", ").length > 120) break;
-    }
-    return parts.length > 0 ? parts.join(", ") : null;
-  } catch { return null; }
+function argumentsPreview(parsed: JsonObject | null): string | null {
+  if (!parsed) return null;
+  for (const key of ["command", "query", "pattern", "path", "url", "prompt"]) {
+    const value = parsed[key];
+    if (typeof value === "string" && value.trim()) return firstUsefulLine(value);
+  }
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === "string" && value.trim()) parts.push(`${key}: ${value.trim().slice(0, 64)}`);
+    else if (typeof value === "number" || typeof value === "boolean") parts.push(`${key}: ${String(value)}`);
+    if (parts.join(", ").length > 120) break;
+  }
+  return parts.length > 0 ? parts.join(", ") : null;
 }
 
 function sameScriptCalls(a: ReadonlyArray<ScriptCall> | undefined, b: ReadonlyArray<ScriptCall> | undefined): boolean {
@@ -640,11 +641,11 @@ function sameScriptCalls(a: ReadonlyArray<ScriptCall> | undefined, b: ReadonlyAr
 
 /** The records of the calls scripts made, which are shown inside the row of the call that ran the script. */
 export function scriptCallRecords(entries: readonly HistoryEntry[]): ReadonlySet<HistoryEntry> {
-  const calls = new Map<string, { first: HistoryEntry; last: HistoryEntry }>();
+  const calls = new Map<string, { first: HistoryEntry; started: HistoryEntry | null; last: HistoryEntry }>();
   for (const entry of entries) {
     if (entry.eventType !== "activity" || !entry.activityId) continue;
     const key = activityKey(entry);
-    if (!calls.has(key)) calls.set(key, { first: entry, last: entry });
+    if (!calls.has(key)) calls.set(key, { first: entry, started: isActiveStartPhase(entry.phase) ? entry : null, last: entry });
   }
   const { nested } = scriptChildren(calls);
   const keys = new Set([...nested].map(activityKey));
@@ -685,6 +686,10 @@ function activityKey(entry: HistoryEntry): string {
 
 function parentActivityKey(entry: HistoryEntry): string {
   return JSON.stringify([entry.sessionId, entry.providerId, entry.runId, entry.parentActivityId]);
+}
+
+function isActiveStartPhase(phase: string | null): boolean {
+  return ["started", "progressed", "selected"].includes(phase?.toLowerCase() ?? "");
 }
 
 function isTerminalPhase(phase: string | null): boolean {

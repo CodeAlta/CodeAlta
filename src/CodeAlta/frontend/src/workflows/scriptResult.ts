@@ -1,3 +1,5 @@
+import { formatJsonText } from "./scriptResultFormat";
+
 /**
  * The text of the result of a script of Code Mode, as the host writes it for the model (CodeModeResultFormatter): a
  * header ("Script completed · 2.0 s · 3 calls"), then what the run wrote (an error, its output, its profile), what it
@@ -89,12 +91,14 @@ export function plainResult(result: string): string {
   return /^```json\n([\s\S]*)\n```$/.exec(result)?.[1] ?? result;
 }
 
-// An object the result gives as a block of JSON is shown indented.
+// An object the result gives as a block of JSON is shown indented losslessly (preserving >53-bit integers and bounded against nesting bombs).
 function prettyJson(result: string): string {
   const block = /^```json\n([\s\S]*)\n```$/.exec(result);
   if (!block) return result;
-  try { return "```json\n" + JSON.stringify(JSON.parse(block[1]), null, 2) + "\n```"; }
-  catch { return result; }
+  try {
+    JSON.parse(block[1]);
+    return "```json\n" + formatJsonText(block[1]).text + "\n```";
+  } catch { return result; }
 }
 
 // The result as the host wrote it before: the JSON of the value on its line (or its start and its end around a line
@@ -116,11 +120,11 @@ function olderResult(rest: readonly string[]): Readonly<{ result: string; after:
   return { result: `${head}\n\n… ${cut[1]} characters left out …\n\n${tail}`, after: rest.slice(3) };
 }
 
-// A JSON string as its text, another value indented in a block.
+// A JSON string as its text, another value indented in a block (preserving >53-bit integer precision).
 function decode(json: string): string | null {
   try {
     const value: unknown = JSON.parse(json);
-    return typeof value === "string" ? value : "```json\n" + JSON.stringify(value, null, 2) + "\n```";
+    return typeof value === "string" ? value : "```json\n" + formatJsonText(json).text + "\n```";
   } catch { return null; }
 }
 

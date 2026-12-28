@@ -297,13 +297,17 @@ button.workflow-session:focus-visible { outline: 2px solid var(--accent); outlin
 .script-result-structured { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .script-result-cards { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .script-result-card { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
-.script-result-card:not(details) { padding: 8px 10px; }
-.script-result-card-summary { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; background: var(--panel-2); color: var(--text); font-size: 12px; cursor: pointer; user-select: none; }
+.script-result-card:not(:has(> .script-result-card-summary)) { padding: 8px 10px; }
+.script-result-card-summary { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 6px 10px; border: 0; background: var(--panel-2); color: var(--text); font: 12px/1.4 var(--bp-typography-family-sans, inherit); text-align: start; cursor: pointer; user-select: none; }
 .script-result-card-summary:hover { background: color-mix(in srgb, var(--muted) 10%, var(--panel-2)); }
 .script-result-card-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.script-result-card-chevron { flex: none; color: var(--muted); transition: transform 140ms ease-out; }
+.script-result-card[data-expanded="true"] > .script-result-card-summary .script-result-card-chevron { transform: rotate(90deg); }
 .script-result-card-index { flex: none; color: var(--muted); font: 600 11.5px/1.4 var(--code-font); }
 .script-result-card-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--code-font); font-size: 11.5px; }
 .script-result-card-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 10px 10px; border-top: 1px solid var(--line); }
+.script-result-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
+.script-result-truncated { margin: 0; color: var(--muted); font-size: 11.5px; font-style: italic; }
 .script-result-record { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .script-result-scalars { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; font-size: 12px; }
 .script-result-scalar { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }

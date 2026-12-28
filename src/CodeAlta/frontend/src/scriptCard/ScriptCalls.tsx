@@ -7,10 +7,9 @@ import { SandboxNoteLine } from "../sandbox/SandboxNoteLine";
 import { useShellLanguage } from "../shellLanguage";
 import type { ScriptCall } from "../timeline";
 import { argumentEntries, callDuration, diffFiles, formatDuration, highlightDiffRows, highlightLanguage, parseArguments, parseNumberedLines,
-  parseSearchMatches, parseShellResult, toolState, type ToolCallRecord } from "../toolCall";
+  parseSearchMatches, parseShellResult, toolState, type ToolCallRecord, type ToolText } from "../toolCall";
 import { CodeBlock, CodeLines, CommandBlock, CopyButton, shellLanguage } from "../ToolCallChrome";
 import type { ToolCallRead, ToolCallReader } from "../toolCallReader";
-import { parseJsonResult } from "../workflows/scriptResultFormat";
 import { ScriptResultView } from "../workflows/ScriptResultView";
 
 /** The most calls of a script its inline timeline card lists; the others are counted. */
@@ -51,37 +50,44 @@ export function shownScriptCallsOf(calls: ReadonlyArray<ScriptCall>): ScriptCall
   return calls.filter(call => kept.has(call));
 }
 
-function useNestedCallRecord(reader: ToolCallReader | undefined, offset: string | null | undefined, outputOffset: string | null | undefined): { record: ToolCallRecord | null; pending: boolean } {
+function useNestedCallRecord(reader: ToolCallReader | undefined, scope: string, offset: string | null | undefined, outputOffset: string | null | undefined): { record: ToolCallRecord | null; pending: boolean } {
   const key = reader && offset ? `${offset}|${outputOffset ?? ""}` : null;
-  const [loaded, setLoaded] = useState<{ key: string; read: ToolCallRead } | null>(null);
+  const [loaded, setLoaded] = useState<{ reader: ToolCallReader; scope: string; key: string; read: ToolCallRead } | null>(null);
   useEffect(() => {
     if (!reader || !offset || key === null) return;
     const known = reader.peek(offset, outputOffset ?? null);
-    if (known) { setLoaded({ key, read: known }); return; }
+    if (known) { setLoaded({ reader, scope, key, read: known }); return; }
     let active = true;
-    void reader.read(offset, outputOffset ?? null).then(read => { if (active) setLoaded({ key, read }); },
-      () => { if (active) setLoaded({ key, read: { status: "failed" } }); });
+    void reader.read(offset, outputOffset ?? null).then(read => { if (active) setLoaded({ reader, scope, key, read }); },
+      () => { if (active) setLoaded({ reader, scope, key, read: { status: "failed" } }); });
     return () => { active = false; };
-  }, [reader, offset, outputOffset, key]);
-  const read = key === null ? undefined : loaded?.key === key ? loaded.read : reader!.peek(offset!, outputOffset ?? null);
+  }, [reader, scope, offset, outputOffset, key]);
+  const read = key === null ? undefined
+    : loaded !== null && loaded.reader === reader && loaded.scope === scope && loaded.key === key ? loaded.read
+    : reader!.peek(offset!, outputOffset ?? null);
   return { record: read?.status === "ready" ? read.record : null, pending: key !== null && !read };
 }
 
 function ScriptCallDetail({ call, reader }: { call: ScriptCall; reader?: ToolCallReader }) {
   const { t } = useShellLanguage();
-  const { record, pending } = useNestedCallRecord(reader, call.offset, call.outputOffset);
+  const { record, pending } = useNestedCallRecord(reader, call.activityId, call.offset, call.outputOffset);
   const command = record?.command ?? call.command ?? null;
-  const workingDirectory = record?.workingDirectory ?? call.workingDirectory ?? null;
-  const argumentsText = record?.arguments ?? (call.arguments ? { text: call.arguments, partial: call.argumentsPartial === true } : null);
-  const outputText = record?.output ?? (call.output ? { text: call.output, partial: call.outputPartial === true } : null);
+  const argumentsText = useMemo<ToolText | null>(
+    () => record?.arguments ?? (call.arguments ? { text: call.arguments, partial: call.argumentsPartial === true } : null),
+    [record?.arguments, call.arguments, call.argumentsPartial],
+  );
+  const outputText = useMemo<ToolText | null>(
+    () => record?.output ?? (call.output ? { text: call.output, partial: call.outputPartial === true } : null),
+    [record?.output, call.output, call.outputPartial],
+  );
   const diffText = record?.diff?.text ?? call.diff ?? null;
   const parsedArgs = useMemo(() => parseArguments(argumentsText), [argumentsText]);
   const shell = useMemo(() => outputText ? parseShellResult(outputText.text) : null, [outputText]);
+  const workingDirectory = record?.workingDirectory ?? call.workingDirectory ?? shell?.workingDirectory ?? null;
   const numbered = useMemo(() => !shell && outputText ? parseNumberedLines(outputText.text, outputText.partial) : null, [shell, outputText]);
   const matches = useMemo(() => !shell && !numbered && call.name.toLowerCase() === "grep" && outputText && !outputText.partial
     ? parseSearchMatches(outputText.text) : null, [shell, numbered, call.name, outputText]);
-  const jsonOutput = useMemo(() => !shell && !numbered && !matches && outputText && !outputText.partial ? parseJsonResult(outputText.text) : null,
-    [shell, numbered, matches, outputText]);
+  const looksLikeJsonOutput = !shell && !numbered && !matches && !!outputText && !outputText.partial && /^[\[{"-0-9tfn]/u.test(outputText.text.trimStart());
   const diffList = useMemo(() => diffText?.trim() ? diffFiles(diffText) : [], [diffText]);
   const exitCode = record?.exitCode ?? call.exitCode ?? shell?.exitCode ?? null;
   const error = record?.error ?? call.error ?? null;
@@ -90,7 +96,9 @@ function ScriptCallDetail({ call, reader }: { call: ScriptCall; reader?: ToolCal
     [parsedArgs, isAlta, command]);
   const showError = error && !(exitCode !== null && /exited with code/u.test(error)) && !(outputText?.text.includes(error));
   const readPath = typeof parsedArgs?.path === "string" ? parsedArgs.path : record?.readFiles[0] ?? call.summary ?? "";
-  const hasAnyContent = !!(command || argEntries.length || (!parsedArgs && argumentsText) || outputText || diffList.length || showError);
+  const argumentsOmitted = !record?.arguments && !call.arguments && call.argumentsPartial === true;
+  const outputOmitted = !record?.output && !call.output && call.outputPartial === true;
+  const hasAnyContent = !!(command || argEntries.length || (!parsedArgs && argumentsText) || outputText || diffList.length || showError || argumentsOmitted || outputOmitted);
 
   return <div className="script-call-detail">
     {pending && !hasAnyContent && <div className="script-call-detail-loading"><ActivitySpinner size={11} /><span>{t("Loading…")}</span></div>}
@@ -100,6 +108,7 @@ function ScriptCallDetail({ call, reader }: { call: ScriptCall; reader?: ToolCal
     </div>}
     {command && <CommandBlock command={command} language={isAlta ? "bash" : shellLanguage} />}
     {!parsedArgs && argumentsText && !command && <CodeBlock text={argumentsText.text} />}
+    {argumentsOmitted && !command && <p className="tool-partial">{t("Arguments omitted due to size limit.")}</p>}
     {argEntries.some(entry => !entry.block) && <dl className="tool-arguments script-call-args">
       {argEntries.filter(entry => !entry.block).map(entry => <div key={entry.name}><dt>{entry.name}</dt><dd>{entry.value}</dd></div>)}
     </dl>}
@@ -117,7 +126,7 @@ function ScriptCallDetail({ call, reader }: { call: ScriptCall; reader?: ToolCal
         <div className="script-result-field-head"><span className="script-result-field-name">stderr</span><CopyButton text={shell.stderr} label={t("Copy")} /></div>
         <pre className="script-value-text" tabIndex={0}>{shell.stderr}</pre>
       </div>}
-      {!shell.stdout && !shell.stderr && <p className="tool-empty">{t("No output")}</p>}
+      {!shell.stdout && !shell.stderr && !outputText?.partial && <p className="tool-empty">{t("No output")}</p>}
       {shell.sandbox && <SandboxNoteLine note={shell.sandbox} />}
     </div>
       : numbered ? <div className="script-call-code-output"><CodeLines lines={numbered.lines} start={numbered.start} language={highlightLanguage(readPath)} /></div>
@@ -126,12 +135,14 @@ function ScriptCallDetail({ call, reader }: { call: ScriptCall; reader?: ToolCal
           <div className="script-call-match-path">{file.path}</div>
           <pre className="script-value-text">{file.matches.map(m => `${m.line}: ${m.text}`).join("\n")}</pre>
         </div>)}</div>
-      : jsonOutput && outputText ? <ScriptResultView result={outputText.text} showCopy />
+      : looksLikeJsonOutput && outputText ? <ScriptResultView result={outputText.text} showCopy />
       : outputText?.text.trim() ? <div className="script-result-field">
         <div className="script-result-field-head"><span className="script-result-field-name">{t("Output")}</span><CopyButton text={outputText.text} label={t("Copy")} /></div>
         <pre className="script-value-text" tabIndex={0}>{outputText.text}</pre>
       </div>
+      : outputOmitted ? <p className="tool-partial">{t("Output omitted due to size limit.")}</p>
       : null}
+    {outputText?.partial && outputText.text.trim() && <p className="tool-partial">{t("Output truncated due to size limit.")}</p>}
     {diffList.map((file, index) => <div key={index} className="diff-preview script-call-diff" data-file-diff role="group">
       <DiffRows rows={file.rows} html={highlightDiffRows(file.rows, highlightLanguage(file.movedTo ?? file.path))} />
     </div>)}
@@ -144,8 +155,10 @@ function ScriptCallDetail({ call, reader }: { call: ScriptCall; reader?: ToolCal
  * their counts, then each call with its state, tool name, concise target/argument summary, step, exit code and duration.
  * When `expandable` is true, each call expands to inspect its arguments and decoded output.
  */
-export const ScriptCalls = memo(function ScriptCalls({ calls, expandable = false, reader }: {
+export const ScriptCalls = memo(function ScriptCalls({ calls, totalCalls, expandable = false, reader }: {
   calls: ReadonlyArray<ScriptCall>;
+  /** Total distinct calls when the host capped `calls` (e.g. `Showing 200 of 450 calls`). */
+  totalCalls?: number;
   expandable?: boolean;
   reader?: ToolCallReader;
 }) {
@@ -163,13 +176,18 @@ export const ScriptCalls = memo(function ScriptCalls({ calls, expandable = false
     return next;
   });
 
+  const serverTruncated = totalCalls !== undefined && totalCalls > calls.length;
+
   return <div className={expandable ? "script-calls script-calls-expandable" : "script-calls"} role="group" aria-label={t("Calls of the script")}>
     <div className="script-calls-counts">
-      <span>{t("{count} call(s)", { count: counts.total })}</span>
+      <span>{serverTruncated
+        ? t("Showing {shown} of {total} calls", { shown: calls.length, total: totalCalls })
+        : t("{count} call(s)", { count: counts.total })}</span>
       {counts.running > 0 && <span className="script-calls-running"><ActivitySpinner size={9} />{t("{count} running", { count: counts.running })}</span>}
       {counts.failed > 0 && <span className="script-calls-failed">{t("{count} failed", { count: counts.failed })}</span>}
       {!expandable && calls.length > shown.length && <span>{t("{count} more", { count: calls.length - shown.length })}</span>}
       {expandable && calls.length > expandableInitialCalls && <button type="button" className="quiet-button script-calls-toggle-all"
+        aria-expanded={showAll}
         onClick={() => setShowAll(current => !current)}>{showAll ? t("Show fewer") : t("Show all {count}", { count: calls.length })}</button>}
     </div>
     <ol className="script-calls-list">

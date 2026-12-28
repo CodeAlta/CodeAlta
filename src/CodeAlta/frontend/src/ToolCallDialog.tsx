@@ -42,24 +42,31 @@ export function toolIcon(call: Pick<ToolCall, "name" | "kind">, family: ToolFami
   return "tool";
 }
 
-// The whole record of a call. While the record of a new phase is read, the one of the previous phase stays:
-// the details do not go back to what the row holds.
-function useToolRecord(reader: ToolCallReader | undefined, offset: string | null, outputOffset: string | null): { record: ToolCallRecord | null; pending: boolean } {
+// The whole record of a call. While the record of a new phase of the SAME call is read, the previous phase's record
+// stays so details do not flicker back to the row preview; switching to a different call or reader resets immediately
+// so stale or out-of-order async responses from another call can never leak in.
+function useToolRecord(reader: ToolCallReader | undefined, scope: string, offset: string | null, outputOffset: string | null): { record: ToolCallRecord | null; pending: boolean } {
   const key = reader && offset ? `${offset}|${outputOffset ?? ""}` : null;
-  const [loaded, setLoaded] = useState<{ key: string; read: ToolCallRead } | null>(null);
-  const latest = useRef<ToolCallRecord | null>(null);
+  const [loaded, setLoaded] = useState<{ reader: ToolCallReader; scope: string; key: string; read: ToolCallRead } | null>(null);
+  const latest = useRef<{ reader: ToolCallReader; scope: string; record: ToolCallRecord } | null>(null);
+  if (latest.current && (latest.current.reader !== reader || latest.current.scope !== scope)) {
+    latest.current = null;
+  }
   useEffect(() => {
     if (!reader || !offset || key === null) return;
     const known = reader.peek(offset, outputOffset);
-    if (known) { setLoaded({ key, read: known }); return; }
+    if (known) { setLoaded({ reader, scope, key, read: known }); return; }
     let active = true;
-    void reader.read(offset, outputOffset).then(read => { if (active) setLoaded({ key, read }); },
-      () => { if (active) setLoaded({ key, read: { status: "failed" } }); });
+    void reader.read(offset, outputOffset).then(read => { if (active) setLoaded({ reader, scope, key, read }); },
+      () => { if (active) setLoaded({ reader, scope, key, read: { status: "failed" } }); });
     return () => { active = false; };
-  }, [reader, offset, outputOffset, key]);
-  const read = key === null ? undefined : loaded?.key === key ? loaded.read : reader!.peek(offset!, outputOffset);
-  if (read?.status === "ready") latest.current = read.record;
-  return { record: read?.status === "ready" ? read.record : latest.current, pending: key !== null && !read };
+  }, [reader, scope, offset, outputOffset, key]);
+  const read = key === null ? undefined
+    : loaded !== null && loaded.reader === reader && loaded.scope === scope && loaded.key === key ? loaded.read
+    : reader!.peek(offset!, outputOffset);
+  if (read?.status === "ready" && reader) latest.current = { reader, scope, record: read.record };
+  const fallback = latest.current && latest.current.reader === reader && latest.current.scope === scope ? latest.current.record : null;
+  return { record: read?.status === "ready" ? read.record : fallback, pending: key !== null && !read };
 }
 
 function useNow(active: boolean): number {
@@ -99,7 +106,8 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
 
   const identity = item.toolCall;
   const row = useMemo(() => toolCallFromItem(item), [item]);
-  const { record, pending } = useToolRecord(reader, identity?.offset ?? null, identity?.outputOffset ?? null);
+  const recordScope = `${identity?.providerId ?? ""}|${identity?.runId ?? ""}|${identity?.activityId ?? item.key}`;
+  const { record, pending } = useToolRecord(reader, recordScope, identity?.offset ?? null, identity?.outputOffset ?? null);
   const call = useMemo(() => record ? toolCallFromRecord(record, row) : row, [record, row]);
   const args = useMemo(() => parseArguments(call.arguments), [call.arguments]);
   const family = toolFamily(call);
@@ -191,7 +199,7 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
               </section>}
               {parsedScript.result !== null && <section className="tool-section">
                 <header><h3>{t("Result")}</h3></header>
-                <ScriptResultView result={parsedScript.result} forUser={item.scriptRun?.forUser === true} onOpenLink={openScriptLink} showCopy rawCopyText={shown.output?.text} />
+                <ScriptResultView result={parsedScript.result} forUser={item.scriptRun?.forUser === true} onOpenLink={openScriptLink} showCopy />
               </section>}
               {shown.output?.partial && <p className="tool-partial">{t("The rest is too long to show.")}</p>}
               {images}

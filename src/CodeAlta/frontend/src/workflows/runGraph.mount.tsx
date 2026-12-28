@@ -82,11 +82,15 @@ const detail = (simple = false): WorkflowRunDetailResponse => simple ? ({
       command: "blood show std.sys.Host | head -25", workingDirectory: "/repo", exitCode: 0, error: null,
       arguments: '{"command":"blood show std.sys.Host | head -25"}',
       output: "exit_code: 0\nworking_directory: /repo\nstdout:\n1 | namespace std;\n2 | pub layer Host\nstderr:\n(empty)",
-      diff: null, startedAt: at(0), endedAt: at(1) },
+      diff: null, startedAt: at(0), endedAt: at(1), argumentsTruncated: false, outputTruncated: false },
+    { activityId: "exec-1/2", name: "shell_command", phase: "completed", stepId: null, summary: "blood show std.sys.Clock | head -25", isCommand: true,
+      command: null, workingDirectory: null, exitCode: 0, error: null,
+      arguments: null, output: null, diff: null, startedAt: at(0), endedAt: at(1), argumentsTruncated: true, outputTruncated: true },
   ],
+  totalCallCount: 450,
 }) : ({
   status: "ok", run: { id: "run-7f3c2a", sessionId: "session-1", title: "Fix failing tests", state: "running", startedAt: at(0), endedAt: null, callId: "call-1", calls: 60 },
-  records: fanOut(), source: "export const meta = { name: \"fix-failing-tests\" };\nreturn 1;", result: null, mermaid: state.mermaid, calls: null,
+  records: fanOut(), source: "export const meta = { name: \"fix-failing-tests\" };\nreturn 1;", result: null, mermaid: state.mermaid, calls: null, totalCallCount: null,
 });
 let tabSimple = false;
 const api = { runDetail: async () => { state.reads++; return detail(tabSimple); },
