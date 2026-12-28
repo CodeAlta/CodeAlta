@@ -133,7 +133,7 @@ internal sealed class MobileLive
                     session.SetActivity(session.Tools.Count > 0 ? Tools : Running);
                     break;
                 case AgentContentDeltaEvent delta:
-                    // Deltas can reach plugins out of order, so streamed text is not shown: a thought streams under the
+                    // Deltas can be dropped or lose their order behind a stuck plugin, so streamed text is not shown: a thought streams under the
                     // activity line (its headline comes when it is complete), an answer says "Writing…" until it is.
                     if (delta.Kind is AgentContentKind.Reasoning or AgentContentKind.ReasoningSummary) session.SetActivity(Thinking);
                     else if (delta.Kind == AgentContentKind.Assistant && session.Kind != "writing") session.Set(session.Tools.Count > 0 ? Tools : Running, "writing", "Writing…");

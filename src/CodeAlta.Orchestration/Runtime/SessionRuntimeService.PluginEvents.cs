@@ -10,6 +10,8 @@ public sealed partial class SessionRuntimeService
     internal RuntimePluginAgentEventObserver? PluginEventObserver { get; init; }
     internal string? PluginEventCurrentProjectId { get; init; }
     internal string? PluginEventCurrentProjectPath { get; init; }
+    private readonly PluginEventOrder _pluginEventOrder = new();
+    private PluginEventOrder? ActivePluginEventOrder => PluginEventObserver is not null ? _pluginEventOrder : null;
 
     private RuntimePluginAgentEventEnvelope CapturePluginEvent(AgentEvent publishedEvent, string sessionId,
         string? projectId, string? workingDirectory)
@@ -240,6 +242,7 @@ public sealed partial class SessionRuntimeService
         // event is posted to the session mailbox in the order it arrived.
         private readonly TaskCompletionSource _launch = new();
         private int _started;
+        private PluginEventOrder.Turn? _turn;
         private readonly List<(Task? Original, Exception AwaitedFailure, AggregateException? OriginalFaults)> _outcomes = [];
         private readonly List<Exception> _retentionFailures = [];
         internal object? InvocationDependencies { get; private set; }
@@ -254,6 +257,7 @@ public sealed partial class SessionRuntimeService
         internal Exception? ObservationFailure { get; private set; }
         internal Exception? IndependentFailure { get; private set; }
         internal LiveEventObservationPrerequisite? ObservationPrerequisite { get; init; }
+        internal PluginEventOrder? Order { get; init; }
         internal bool CanToleratePrepublicationFailure => Published is null && PublicationFailure is not null
             && !OwnedProviderEventForwarding.HasRetention(PublicationFailure) && ReleaseFailure is null
             && ObservationFailure is null && IndependentFailure is null && _retentionFailures.Count == 0;
@@ -282,6 +286,8 @@ public sealed partial class SessionRuntimeService
             ArgumentNullException.ThrowIfNull(envelope);
             if (Published is not null) throw new InvalidOperationException("A publication was already recorded.");
             Published = envelope;
+            // Where the event is published, on the actor of its session: the turns are in the order of the session.
+            _turn = Order?.Take(envelope.SessionId);
         }
 
         private async Task CoreAsync(Func<Action<RuntimePluginAgentEventEnvelope>, Task> publish,
@@ -312,10 +318,21 @@ public sealed partial class SessionRuntimeService
             {
                 try
                 {
+                    if (_turn is not null) await _turn.WaitAsync().ConfigureAwait(false);
                     ObservationOriginal = observe(envelope) ?? throw new InvalidOperationException("Observation returned no original.");
                     await ObservationOriginal.ConfigureAwait(false);
                 }
                 catch (Exception failure) { ObservationFailure = CaptureFailure(ObservationOriginal, failure); }
+                finally
+                {
+                    // Independent work of the event does not hold the next event.
+                    _turn?.Finish();
+                }
+            }
+            else
+            {
+                // Keep any earlier in-flight observation ahead of later events without blocking this one.
+                _turn?.Skip();
             }
 
             RecordRetention(ObservationFailure);

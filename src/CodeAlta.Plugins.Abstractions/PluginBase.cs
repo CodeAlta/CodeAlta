@@ -427,6 +427,11 @@ public abstract class PluginBase : IAsyncDisposable
     /// <summary>
     /// A hook that observes a normalized agent event of any session.
     /// </summary>
+    /// <remarks>
+    /// The events of a session arrive in order and one at a time: the next waits for this call to return, for at most five
+    /// seconds, after which order is no longer guaranteed. Return quickly and do slow work in the background. Events of
+    /// different sessions can arrive at the same time.
+    /// </remarks>
     /// <param name="context">The agent event context.</param>
     /// <param name="cancellationToken">A token to cancel processing.</param>
     /// <returns>A task representing asynchronous observation.</returns>

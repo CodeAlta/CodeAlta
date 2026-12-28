@@ -723,7 +723,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         await _sessionViewCatalog.JournalStore.EnsureHeaderAsync(session, cancellationToken).ConfigureAwait(false);
         var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
-        var publication = new LiveEventPublication(this);
+        var publication = new LiveEventPublication(this) { Order = ActivePluginEventOrder };
         await publication.CompleteAsync(async mark =>
         {
         await store.AppendEventsAsync(
@@ -827,7 +827,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var session = await ResolveNotesSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
         using var lease = HoldForWrite(session.SessionId);
         var notes = new AgentNotesEvent(session.ProviderId, session.SessionId, DateTimeOffset.UtcNow, null, kind, markdown);
-        var publication = new LiveEventPublication(this);
+        var publication = new LiveEventPublication(this) { Order = ActivePluginEventOrder };
         await publication.CompleteAsync(mark => _sessionViewCatalog.JournalStore.CreateSessionStore().AppendNotesAsync(notes, async () =>
         {
             await _agentSessionCatalog.InvalidateAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false);
@@ -5533,7 +5533,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         Action<HeldRunFailure>? fallback = null;
         HeldRunFailure? heldFailure = null;
         string? startedQueueItemId = null;
-        var publication = new LiveEventPublication(new { Runtime = this, Projector = projector, Use = projectionUse });
+        var publication = new LiveEventPublication(new { Runtime = this, Projector = projector, Use = projectionUse }) { Order = ActivePluginEventOrder };
         try
         {
             await publication.CompleteAsync(mark =>
@@ -6607,7 +6607,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             : new ModelProviderId(session.ProviderId);
         var publishedEvent = new AgentErrorEvent(ProviderId, session.SessionId, timestamp, message, exception);
         var envelope = CapturePluginEvent(publishedEvent, session.SessionId, session.ProjectRef, session.WorkingDirectory);
-        var publication = new LiveEventPublication(this) { ObservationPrerequisite = prerequisite };
+        var publication = new LiveEventPublication(this) { ObservationPrerequisite = prerequisite, Order = ActivePluginEventOrder };
         await publication.CompleteAsync(mark =>
         {
         _events.TryPublish(new SessionAgentEvent(envelope.SessionId, publishedEvent));
