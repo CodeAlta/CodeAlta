@@ -9,13 +9,15 @@ A source plugin is a `plugin.cs` in its own folder. CodeAlta builds and loads it
 
 ## Work on a plugin
 
-Use the `alta` tool in CodeAlta Desktop:
+Use the `alta` tool in CodeAlta Desktop or an unrestricted CodeAlta Node session:
 
-1. **Create.** `alta plugin create <id>` writes, builds and starts a starter plugin in `~/.alta/plugins/<id>/`. Use `--project` for `<project>/.alta/plugins/<id>/`, where the project is the one CodeAlta started in. The result's `file` is the file to edit. Use `--no-start` to write the starter without building or loading it.
+1. **Create.** `alta plugin create <id>` writes, builds and starts a starter plugin in `~/.alta/plugins/<id>/`. Use `--project` for `<project>/.alta/plugins/<id>/`, where the project is the one CodeAlta started in. The result's `file` is the file to edit. Use `--no-start` to write the starter without building or loading it. On a node, the starter declares `Frontends = PluginFrontends.All | PluginFrontends.Cli` so it loads headlessly.
 2. **Edit and build.** Keep the `[Plugin("<id>")]` key. Look up the types in the [contribution index](#contribution-index) and read the closest sample. `alta plugin build <id>` checks compilation without replacing the running plugin.
 3. **Reload.** `alta plugin reload <id>` builds and loads the new source. When `change` is `buildFailed`, the old plugin keeps running: fix the compiler errors in `build.diagnostics`. For `startFailed`, read `diagnostics`. Use `--global` or `--project` on build, reload and status if both scopes have the same id.
 4. **Verify.** `alta plugin status <id>` lists contributions and callback errors. Exercise what changed, not just the build. In Desktop, follow [Look at the window](#look-at-the-window); an agent tool can be called in the turn that reloaded it, while other sessions get it at their next prompt. Prompt contributions take effect on the next prompt.
 5. **Report.** Tell the user how to use what you added: the `/command`, the shortcut or the place it appears.
+
+On CodeAlta Node (`altanode`), sandboxed sessions only expose `alta plugin list`, `status` and `api` because plugins compile and run outside the sandbox. Sessions with the shell enabled and no sandbox or command review also have `create`, `build`, `reload` and `refresh` (without `open` or interactive Git review). You can also manage a node's plugins with `altanode plugins` on the machine or under **Plugins** on the machine's page in CodeAlta Desktop.
 
 CodeAlta TUI loads source plugins at startup: put `plugin.cs` in the appropriate plugin folder and restart. `alta plugin list`, `status` and `api` work there too. For less common operations, use `alta plugin --help`.
 
@@ -27,7 +29,7 @@ In a CodeAlta Desktop session, `alta ui activate` gives the session the tools fo
 
 - Use a public class with a public parameterless constructor, derived from `PluginBase` in `CodeAlta.Plugins.Abstractions`. Give it a unique `[Plugin("<id>")]` key matching its folder. Override only the contributions it needs.
 - The host reads the contribution list at startup. Return a fixed set and compute changing values in callbacks. Keep UI callbacks cheap: read state already in memory, not files or the network. Reload creates a new instance; keep data that must survive through `Services.State`.
-- Use `Frontends` on `[Plugin(...)]` when a plugin is for one host. `PluginFrontends.All` covers Desktop and TUI, not the headless CLI; include `PluginFrontends.Cli` explicitly for a plugin that supports it.
+- Use `Frontends` on `[Plugin(...)]` when a plugin is for one host. `PluginFrontends.All` covers Desktop and TUI, not headless hosts; include `PluginFrontends.Cli` (for `altacli` and `altanode`) or `PluginFrontends.Node` (for `altanode` alone) explicitly so a headless host loads it.
 - Add a NuGet package with `#:package Name@Version`, and split larger plugins across multiple C# files with `#:include "helpers/**/*.cs"` (and `#:exclude` when needed). Do not edit the build files CodeAlta generates in the root that holds the plugins. Keep secrets out of source and logs.
 
 ## API and traps

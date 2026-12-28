@@ -186,7 +186,9 @@ export const secrets = Object.freeze({ list: async () => ({ status: "unavailable
   deleteVariable: async () => ({ status: "unavailable", message: null }), pending: async () => ({ status: "unavailable", pending: [], canConfirm: false, reason: null }) });
 export const machines = Object.freeze({ list: async () => ({ status: "unavailable", hostEpoch: null, machines: [] }), refresh: async () => ({ status: "unavailable", hostEpoch: null, machines: [] }),
   previewPairing: unavailable, pair: unavailable, forget: unavailable, newSession: unavailable, newSessionChoices: unavailable, watch: async () => (async function* () { })(),
-  moveSettings: unavailable, setReceiveMoves: unavailable, movePreview: unavailable, moveSession: unavailable });
+  moveSettings: unavailable, setReceiveMoves: unavailable, movePreview: unavailable, moveSession: unavailable,
+  plugins: async () => ({ status: "unavailable", message: null, started: false, pluginsDirectory: null, plugins: [], problems: [] }),
+  setPluginEnabled: unavailable, buildPlugin: unavailable, reloadPlugin: unavailable, refreshPlugins: unavailable });
 export const modelServers = Object.freeze({ machines: async () => ({ status: "unavailable", machines: [] }), status: async () => ({ status: "unavailable", json: null, message: null }),
   act: async () => ({ status: "unavailable", json: null, message: null }), useInSessions: async () => ({ status: "unavailable", results: [] }),
   hubSearch: async () => ({ status: "unavailable", json: null, message: null }), hubModel: async () => ({ status: "unavailable", json: null, message: null }),

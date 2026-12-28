@@ -168,10 +168,29 @@ test("a machine of an older version, which offers nothing more, still adds a pro
   }, options);
 });
 
+test("a paired manager sees compiler errors, reloads the plugin, toggles it and refreshes the node", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    const notes = '.machine-plugins [data-plugin="notes"]';
+    await page.until(`document.querySelector('${notes} .machine-plugin-errors')?.textContent.includes('CS1002')`, "compiler error");
+    await page.evaluate(`document.querySelector('${notes} button').click()`);
+    await page.until(`document.querySelector('${notes}')?.dataset.state === 'running'`, "plugin running");
+    assert.equal(await page.evaluate(`document.querySelector('${notes} .machine-plugin-errors') === null`), true);
+    await page.evaluate(`document.querySelector('${notes} input').click()`);
+    await page.until(`document.querySelector('${notes}')?.dataset.state === 'disabled'`, "plugin off");
+    assert.equal(await page.evaluate(`document.querySelector('${notes} button') === null`), true);
+    await page.evaluate(`document.querySelector('.machine-plugins-section .machine-section-head button').click()`);
+    await page.until(`window.machineFixture.calls.some(call => call.includes('refreshPlugins'))`, "refreshed");
+    assert.deepEqual(await calls(page), [{ reloadPlugin: ["notes", false] }, { setPluginEnabled: ["notes", false] }, { refreshPlugins: true }]);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("a computer that manages a machine through the server sees its providers and sign-ins, gives none, and is told how", { skip: !edge, timeout: testLimit(60_000) }, async () => {
   await withCanvas(async page => {
     await page.evaluate(`window.machineFixture.show("managed-relayed")`);
     await page.until(`document.querySelectorAll('.machine-providers-section .machine-providers li').length === 3 && document.querySelectorAll('.machine-signins-section li').length > 0`, "its providers and sign-ins");
+    await page.until(`document.querySelector('.machine-plugins-section .machine-paired-only')`, "read-only plugins");
+    assert.equal(await page.evaluate(`document.querySelectorAll('.machine-plugins-section :is(button,input):enabled').length`), 0);
     // Every action that gives the machine a credential waits for a pairing: disabled before the click, with the way to pair.
     const enabled = await page.evaluate(`[...document.querySelectorAll('.machine-providers-section .bp6-button, .machine-signins-section .bp6-button')]
       .filter(button => !button.disabled).map(button => button.textContent)`);

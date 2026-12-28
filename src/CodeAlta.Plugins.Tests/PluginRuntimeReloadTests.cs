@@ -6,6 +6,24 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class PluginRuntimeReloadTests
 {
     [TestMethod]
+    [TestCategory("RequiresDotNet10FileBuild")]
+    public async Task RefreshNotifiesEarlierChangesWhenALaterStopIsRefused()
+    {
+        using var temp = new TestTempDirectory();
+        WritePlugin(temp, "first", Source("first", "one"));
+        WritePlugin(temp, "second", Source("second", "two"));
+        await using var runtime = await StartAsync(temp);
+        SkipWithoutFileBuilds(Single(runtime, "first"));
+        var changed = new List<string>();
+        runtime.Changed += (_, args) => changed.AddRange(args.PackageIds);
+        File.WriteAllText(Path.Combine(temp.Path, "home", "config.toml"), "[plugins.first]\nenabled = false\n[plugins.second]\nenabled = false\n");
+        await Assert.ThrowsExactlyAsync<PluginStopRefusedException>(async () =>
+            await runtime.RefreshPackagesAsync(CancellationToken.None, package => package?.PackageId == "second"));
+        CollectionAssert.AreEqual(new[] { "first" }, changed);
+        CollectionAssert.AreEqual(new[] { "two" }, Commands(runtime));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     [TestCategory("RequiresDotNet10FileBuild")]

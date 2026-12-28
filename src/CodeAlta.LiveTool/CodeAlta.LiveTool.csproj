@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="alta" />
+    <InternalsVisibleTo Include="altanode" />
     <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Tui.Tests" />

@@ -559,6 +559,77 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
             FleetNodeJsonContext.Default.FleetMobileInvokeResult, null, cancellationToken).ConfigureAwait(false)).Json;
     }
 
+    /// <summary>The longest a plugin build, reload or refresh call is waited for.</summary>
+    public static readonly TimeSpan PluginBuildTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>The owner's local control, or a device that manages the node: lists its plugins, their state and diagnostics.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The plugins list.</returns>
+    /// <exception cref="FleetException">The node refused the call, or does not expose plugin management.</exception>
+    public Task<FleetPluginList> ListPluginsAsync(CancellationToken cancellationToken = default)
+        => CallAsync(FleetNodeMethods.ControlPluginsList, new FleetEmpty(), FleetNodeJsonContext.Default.FleetEmpty, FleetNodeJsonContext.Default.FleetPluginList,
+            null, cancellationToken);
+
+    /// <summary>The owner's local control, or a paired device that manages the node: enables or disables a plugin in global config and applies it.</summary>
+    /// <param name="id">The plugin id.</param>
+    /// <param name="enabled">Whether the plugin is turned on.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The change outcome and resulting plugin state.</returns>
+    /// <exception cref="ArgumentException"><paramref name="id"/> is empty.</exception>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public async Task<FleetPluginChangeResult> SetPluginEnabledAsync(string id, bool enabled, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var result = await _channel.Connection.SendRequestAsync(FleetNodeMethods.ControlPluginsEnable,
+            JsonSerializer.SerializeToElement(new FleetPluginEnableParams(id, enabled), FleetNodeJsonContext.Default.FleetPluginEnableParams),
+            new FleetRequestOptions { Timeout = PluginBuildTimeout }, cancellationToken).ConfigureAwait(false);
+        return Read(result, FleetNodeJsonContext.Default.FleetPluginChangeResult);
+    }
+
+    /// <summary>The owner's local control, or a paired device that manages the node: compiles a local source plugin without replacing the running version.</summary>
+    /// <param name="id">The plugin id.</param>
+    /// <param name="force">Whether to rebuild even when unchanged.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The build outcome and diagnostics.</returns>
+    /// <exception cref="ArgumentException"><paramref name="id"/> is empty.</exception>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public async Task<FleetPluginChangeResult> BuildPluginAsync(string id, bool force = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var result = await _channel.Connection.SendRequestAsync(FleetNodeMethods.ControlPluginsBuild,
+            JsonSerializer.SerializeToElement(new FleetPluginBuildParams(id, force), FleetNodeJsonContext.Default.FleetPluginBuildParams),
+            new FleetRequestOptions { Timeout = PluginBuildTimeout }, cancellationToken).ConfigureAwait(false);
+        return Read(result, FleetNodeJsonContext.Default.FleetPluginChangeResult);
+    }
+
+    /// <summary>The owner's local control, or a paired device that manages the node: builds and reloads (or starts) a local source plugin.</summary>
+    /// <param name="id">The plugin id.</param>
+    /// <param name="force">Whether to rebuild even when unchanged.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The reload outcome and resulting plugin state.</returns>
+    /// <exception cref="ArgumentException"><paramref name="id"/> is empty.</exception>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public async Task<FleetPluginChangeResult> ReloadPluginAsync(string id, bool force = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var result = await _channel.Connection.SendRequestAsync(FleetNodeMethods.ControlPluginsReload,
+            JsonSerializer.SerializeToElement(new FleetPluginBuildParams(id, force), FleetNodeJsonContext.Default.FleetPluginBuildParams),
+            new FleetRequestOptions { Timeout = PluginBuildTimeout }, cancellationToken).ConfigureAwait(false);
+        return Read(result, FleetNodeJsonContext.Default.FleetPluginChangeResult);
+    }
+
+    /// <summary>The owner's local control, or a paired device that manages the node: applies plugin changes on disk and in config without restarting.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The plugins that changed or failed and how many were unchanged.</returns>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public async Task<FleetPluginRefreshResult> RefreshPluginsAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await _channel.Connection.SendRequestAsync(FleetNodeMethods.ControlPluginsRefresh,
+            JsonSerializer.SerializeToElement(new FleetEmpty(), FleetNodeJsonContext.Default.FleetEmpty),
+            new FleetRequestOptions { Timeout = PluginBuildTimeout }, cancellationToken).ConfigureAwait(false);
+        return Read(result, FleetNodeJsonContext.Default.FleetPluginRefreshResult);
+    }
+
     /// <summary>The owner's local control, or a device that manages the node: sets the labels of the machine, which it publishes.</summary>
     /// <param name="labels">The labels.</param>
     /// <param name="cancellationToken">Cancels the call.</param>

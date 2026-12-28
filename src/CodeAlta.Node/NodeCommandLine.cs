@@ -105,6 +105,9 @@ internal sealed record NodeCommandHandlers(
     /// <summary>Gets what shows and changes the page of the phones of the node; null for none.</summary>
     public Func<NodeMobileCommandOptions, ValueTask<int>>? Mobile { get; init; }
 
+    /// <summary>Gets what lists, enables, disables, builds, reloads and refreshes the plugins of the node; null for none.</summary>
+    public Func<NodePluginCommandOptions, ValueTask<int>>? Plugins { get; init; }
+
     /// <summary>Gets what lists and changes the labels of the machine; null for none.</summary>
     public Func<NodeLabelCommandOptions, ValueTask<int>>? Labels { get; init; }
 
@@ -575,6 +578,37 @@ internal static class NodeCommandLine
             return handlers.Limits?.Invoke(limits) ?? handlers.NotImplemented("limits");
         });
 
+        var plugins = new NodePluginCommandOptions();
+        var pluginsCommand = new Command("plugins", "List, enable, disable, build, reload and refresh the plugins of the node")
+        {
+            new CommandUsage("Usage: {NAME} [list] [options]"),
+            new CommandUsage("       {NAME} enable|disable <id> [options]"),
+            new CommandUsage("       {NAME} build|reload <id> [--force] [options]"),
+            new CommandUsage("       {NAME} refresh [options]"),
+            _,
+            "The plugins of this machine: built-in plugins, local source plugins",
+            "under ~/.alta/plugins/<id>/plugin.cs, and Git plugin declarations.",
+            "  list     lists plugins with their origin, state and build errors",
+            "  enable   enables a plugin in config.toml and applies it live",
+            "  disable  disables a plugin in config.toml and stops it live",
+            "  build    compiles a local source plugin without replacing it",
+            "  reload   builds a local source plugin and reloads or starts it",
+            "  refresh  applies plugin changes on disk and in config without restart",
+            "UI-only Desktop/TUI plugins are marked unsupported on a node; Git",
+            "plugins require interactive verification and cannot be approved here.",
+            "list, enable and disable also work against the profile when no node runs.",
+            _,
+            "Options:",
+            { "force", "With build or reload: compile even when the source did not change", v => plugins.Force = v is not null },
+        };
+        AddProfile(pluginsCommand, plugins.Profile);
+        pluginsCommand.Add("<>", "The command and its argument");
+        pluginsCommand.Add((_, words) =>
+        {
+            plugins.Words.AddRange(words);
+            return handlers.Plugins?.Invoke(plugins) ?? handlers.NotImplemented("plugins");
+        });
+
         var providers = new NodeProviderCommandOptions();
         var providersCommand = new Command("providers", "List, add, update and sign in the providers of the running node")
         {
@@ -777,6 +811,7 @@ internal static class NodeCommandLine
             tagsCommand,
             labelsCommand,
             mobileCommand,
+            pluginsCommand,
             limitsCommand,
             providersCommand,
             llamaCommand,

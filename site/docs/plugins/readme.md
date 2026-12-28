@@ -67,6 +67,8 @@ The CodeAlta TUI dialog shows each plugin's scope and state, its diagnostics (di
 altatui --plugins-status
 ```
 
+On a remote machine running **CodeAlta Node** (`altanode`), manage built-in and local source plugins (`~/.alta/plugins`) from the **Plugins** section of the machine's page in CodeAlta Desktop ([Manage a machine from CodeAlta Desktop](../fleet/machines.md#manage-a-machine-from-codealta-desktop)) or on the machine itself with `altanode plugins` (`list`, `enable`, `disable`, `build`, `reload`, `refresh`). Only plugins declaring `PluginFrontends.Node` or `PluginFrontends.Cli` run on a node; UI-only plugins appear as **Unsupported**, and Git plugins cannot be approved headlessly because they require interactive OS verification.
+
 ## Install from Git
 
 <figure class="alta-figure my-4">

@@ -43,7 +43,18 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreatePluginApiCommand(context));
         if (OffersPluginGit(context))
             foreach (var verb in PluginGitVerbs) group.Add(CreatePluginGitCommand(context, verb));
-        if (workshop is null) return group;
+        if (workshop is null)
+        {
+            if (context.RestrictPlugins && context.Services.Get<AltaPluginWorkshop>() is not null)
+            {
+                AddHelpText(
+                    group,
+                    "This session is sandboxed. Only inspection is available because plugins run with host privileges.",
+                    "Manage plugins from an unrestricted session, with `altanode plugins` on a node, or in CodeAlta Desktop.");
+            }
+
+            return group;
+        }
         group.Add(CreatePluginCreateCommand(context));
         group.Add(CreatePluginBuildCommand(context, reload: false));
         group.Add(CreatePluginBuildCommand(context, reload: true));
@@ -401,7 +412,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             if (workshop.WouldInterrupt?.Invoke(package.Package) == true)
-                return PermissionDenied(context, "plugin.running", "This would stop running provider sessions. Reload in Settings > Plugins.");
+                return PermissionDenied(context, "plugin.running", "Stop running provider sessions using this plugin before reloading it.");
             var result = await workshop.Runtime.ReloadPackageAsync(package.Package, force, context.CancellationToken, workshop.WouldInterrupt).ConfigureAwait(false);
             var started = result.Change is PluginPackageChange.Reloaded or PluginPackageChange.Started;
             WritePluginPackage(context, workshop.Runtime, "alta.plugin.reload", result.Status, result.Change, contributions: true, started ? await OfferPluginToolsAsync(context, workshop, result.Status).ConfigureAwait(false) : null);
@@ -475,7 +486,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (context.Caller.SourceSessionId is not null && context.Services.Get<SessionRuntimeService>() is not null
             && (await ResolvePluginCallerAsync(context).ConfigureAwait(false) is not { } source
                 || !source.Filter.Allows(SpaceResourceKind.Plugin, id.Trim()))) return PluginBuildDenied(context);
-        var created = SourcePluginScaffold.Create(root, id.Trim(), name, description);
+        var created = SourcePluginScaffold.Create(root, id.Trim(), name, description, workshop.Runtime.StartOptions?.Frontend ?? PluginFrontends.All);
         if (created.Package is not { } package)
         {
             return created.Error == "write_failed"
@@ -583,7 +594,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static bool TryGetPluginWorkshop(AltaCommandContext context, out AltaPluginWorkshop workshop)
     {
-        if (context.Services.Get<AltaPluginWorkshop>() is { } found)
+        if (!context.RestrictPlugins && context.Services.Get<AltaPluginWorkshop>() is { } found)
         {
             workshop = found;
             return true;
@@ -626,6 +637,8 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static int PluginsUnavailable(AltaCommandContext context, Exception exception)
     {
+        if (exception is PluginStopRefusedException)
+            return PermissionDenied(context, "plugin.running", "Stop running provider sessions using this plugin before changing it.");
         AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "plugin.unavailable", AltaExitCodes.ServiceUnavailable, exception.Message);
         return AltaExitCodes.ServiceUnavailable;
     }
@@ -811,7 +824,9 @@ internal sealed partial class BuiltInAltaCommandContributor
                 => "Running. To see it in the window: `alta ui activate`, then `take_snapshot` or `take_screenshot`.",
             PluginPackageState.Running => "Running.",
             PluginPackageState.Failed => $"Fix what `diagnostics` says, then {load}.",
-            PluginPackageState.Unsupported => "The plugin is made for the other application: see `Frontends` of its [Plugin] attribute.",
+            PluginPackageState.Unsupported => PluginRuntime(context)?.StartOptions?.Frontend == PluginFrontends.Node
+                ? "The plugin does not target CodeAlta Node: include `PluginFrontends.Node` or `PluginFrontends.Cli` in `Frontends` of its [Plugin] attribute."
+                : "The plugin is made for the other application: see `Frontends` of its [Plugin] attribute.",
             PluginPackageState.Stopped => $"Not started: {load} starts it.",
             _ => null,
         };

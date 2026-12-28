@@ -6,6 +6,7 @@ using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.Logging;
 
@@ -33,6 +34,8 @@ public sealed class NodeHost : IAsyncDisposable
     private readonly HeadlessAltaTools _alta;
     private readonly Logger _logger;
     private readonly object _gate = new();
+    private readonly Lock _pluginGate = new();
+    private Task? _pluginUpdates = Task.CompletedTask;
     private Task? _stop;
     private int _acceptsWork = 1;
     private int _admissionPaused;
@@ -50,6 +53,7 @@ public sealed class NodeHost : IAsyncDisposable
         _toolEndpoints = toolEndpoints;
         _logger = logger;
         Automations = automations;
+        if (options.StartPlugins) Host.PluginRuntime.Changed += PluginsChanged;
     }
 
     /// <summary>Gets the runtime of the node.</summary>
@@ -144,6 +148,7 @@ public sealed class NodeHost : IAsyncDisposable
     public static async Task<NodeHost> StartAsync(NodeHostOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (PluginRuntimeConfigResolver.IsSafeModeEnabled([])) options = options with { StartPlugins = false };
         var profile = options.Profile;
         Directory.CreateDirectory(profile.GlobalRoot);
         // One instance per profile: the lock is taken before anything of the profile is read or written.
@@ -178,11 +183,20 @@ public sealed class NodeHost : IAsyncDisposable
             host = await CodeAltaHost.CreateAsync(CreateHostOptions(options, guard, modelsDev, pluginProviderTypes, pluginServices, reserved.Current), cancellationToken).ConfigureAwait(false);
             Volatile.Write(ref created, host);
             var running = host;
+            var activePluginProviderTypes = options.ConfigureModelProviders is null ? pluginProviderTypes : null;
             var providerConfiguration = new NodeAltaProviderConfiguration(host.ModelProviderRegistry);
             var alta = HeadlessAltaTools.Attach(host, CreateAltaOptions(profile) with
             {
                 // `alta provider refresh`: the providers changed in config.toml start again before they are tested.
                 ProviderConfiguration = providerConfiguration,
+                // `alta plugin create|build|reload|refresh` for unrestricted sessions (sandboxed sessions remain restricted by context.RestrictPlugins).
+                // OpenEditor and RequestReview stay null: a headless node has no window/code editor and no interactive OS biometric prompt.
+                Plugins = options.StartPlugins
+                    ? new AltaPluginWorkshop(running.PluginRuntime)
+                    {
+                        WouldInterrupt = package => Plugins.NodePlugins.WouldInterrupt(running, activePluginProviderTypes, package),
+                    }
+                    : null,
                 // `alta llama`: the model servers of the machine; what a session starts tells it its end as a background job does.
                 ModelServers = options.ModelHost is { } modelHost
                     ? new LocalAltaModelServers(modelHost, Environment.MachineName,
@@ -201,7 +215,7 @@ public sealed class NodeHost : IAsyncDisposable
             }
 
             logger.Info($"CodeAlta Node started on {profile.StateRoot} (PID {Environment.ProcessId}).");
-            return new NodeHost(options, guard, host, alta, modelsDev, toolEndpoints, logger, automations, options.ConfigureModelProviders is null ? pluginProviderTypes : null)
+            return new NodeHost(options, guard, host, alta, modelsDev, toolEndpoints, logger, automations, activePluginProviderTypes)
             {
                 ProviderConfiguration = providerConfiguration,
                 ReservedPorts = reserved,
@@ -367,7 +381,7 @@ public sealed class NodeHost : IAsyncDisposable
             await DrainAsync(drainCancellation).ConfigureAwait(false);
             try
             {
-                await Host.DisposeAsync().AsTask().WaitAsync(_options.ShutdownLimit).ConfigureAwait(false);
+                await DisposeHostAsync().WaitAsync(_options.ShutdownLimit).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
@@ -385,6 +399,56 @@ public sealed class NodeHost : IAsyncDisposable
         {
             _guard.Dispose();
             _logger.Info("CodeAlta Node stopped.");
+        }
+    }
+
+    private void PluginsChanged(object? sender, PluginRuntimeChangedEventArgs args)
+    {
+        lock (_pluginGate)
+        {
+            if (_pluginUpdates is { } previous) _pluginUpdates = ApplyPluginRuntimeChangesAsync(previous);
+        }
+    }
+
+    private async Task DisposeHostAsync()
+    {
+        Host.PluginRuntime.Changed -= PluginsChanged;
+        Task? pending;
+        lock (_pluginGate)
+        {
+            pending = _pluginUpdates;
+            _pluginUpdates = null;
+        }
+        if (pending is not null) await pending.ConfigureAwait(false);
+        await Host.DisposeAsync().ConfigureAwait(false);
+    }
+
+    // The runtime raises Changed outside its change gate. Serialize the callbacks and drain them before disposal.
+    private async Task ApplyPluginRuntimeChangesAsync(Task previous)
+    {
+        await previous.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        try
+        {
+            if (PluginProviderTypes is { } types && types.Signature != types.RegisteredSignature)
+            {
+                if (types.GetStoppingProviders() is { Count: > 0 } stopping)
+                    await Host.RuntimeService.AbortRunsOfProvidersAsync(stopping, CancellationToken.None).ConfigureAwait(false);
+                types.ApplyPluginChanges(Host.ModelProviderRegistry, new CodeAltaConfigStore(Host.CatalogOptions), Host.CatalogOptions.GlobalRoot);
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.Warn($"Plugin model providers could not be updated after a plugin change: {exception.Message}");
+        }
+
+        try
+        {
+            if (Host.Credentials is { } credentials)
+                await credentials.RefreshAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.Warn($"Credential vaults could not be refreshed after a plugin change: {exception.Message}");
         }
     }
 

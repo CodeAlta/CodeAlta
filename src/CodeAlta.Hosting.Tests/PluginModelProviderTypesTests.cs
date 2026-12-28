@@ -149,6 +149,30 @@ models_order = "release_date"
     }
 
     [TestMethod]
+    public async Task ApplyingPluginChangesKeepsUnchangedRuntimesAndUnregistersStoppedProviders()
+    {
+        using var root = new TempRoot(Config);
+        await using var endpoints = new LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var registry = new ModelProviderRegistry();
+        var owner = CreateContribution(static context => new FakeRuntime(context.Descriptor));
+        var key = new ModelProviderId("agent-one");
+        types.Attach(() => [owner]);
+        types.ApplyPluginChanges(registry, root.Store, root.Path);
+        var first = registry.GetRegistrationVersion(key);
+        Assert.AreNotEqual(0L, first);
+        types.ApplyPluginChanges(registry, root.Store, root.Path);
+        Assert.AreEqual(first, registry.GetRegistrationVersion(key));
+        owner = CreateContribution(static context => new FakeRuntime(context.Descriptor));
+        types.ApplyPluginChanges(registry, root.Store, root.Path);
+        Assert.AreNotEqual(first, registry.GetRegistrationVersion(key));
+        types.Attach(static () => []);
+        types.ApplyPluginChanges(registry, root.Store, root.Path);
+        Assert.AreEqual(0L, registry.GetRegistrationVersion(key));
+        Assert.IsEmpty(types.GetStoppingProviders());
+    }
+
+    [TestMethod]
     public void StoppingProviders_AreThoseOfAPluginThatStopsOrIsBuiltAgain()
     {
         using var root = new TempRoot(Config);

@@ -8,6 +8,10 @@ internal sealed class PluginStopRefusedException() : InvalidOperationException("
 {
 }
 
+internal sealed class PluginConfigurationException() : InvalidOperationException("Fix the configuration errors in config.toml before refreshing plugins.")
+{
+}
+
 /// <summary>What the running host does with a source plugin package.</summary>
 public enum PluginPackageState
 {
@@ -270,34 +274,43 @@ public sealed partial class PluginRuntimeManager
     /// </summary>
     /// <param name="cancellationToken">Stops the builds.</param>
     /// <returns>One result per package, those that did not change included.</returns>
-    /// <exception cref="InvalidOperationException">The runtime has not started, is closing, or the caller is a plugin that is being started or a callback of a plugin.</exception>
+    /// <exception cref="InvalidOperationException">Configuration is invalid, the runtime has not started, is closing, or the caller is a plugin that is being started or a callback of a plugin.</exception>
+    /// <exception cref="OperationCanceledException">The caller canceled the refresh.</exception>
     public ValueTask<IReadOnlyList<PluginPackageChangeResult>> RefreshPackagesAsync(CancellationToken cancellationToken = default)
         => RefreshPackagesAsync(cancellationToken, refuseStop: null);
 
     internal async ValueTask<IReadOnlyList<PluginPackageChangeResult>> RefreshPackagesAsync(CancellationToken cancellationToken, Func<SourcePluginPackage?, bool>? refuseStop)
     {
         var results = new List<PluginPackageChangeResult>();
-        await ChangeAsync(async options =>
+        try
         {
-            var inventory = ReadInventory(options);
-            var config = inventory.Config;
-            var packages = inventory.Packages;
-            _diagnostics.RemoveWhere(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory);
-            _diagnostics.AddRange(inventory.Diagnostics.Where(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory));
-            foreach (var removed in RemovedPackages(packages))
+            await ChangeAsync(async options =>
             {
-                if (refuseStop?.Invoke(removed) == true) throw new PluginStopRefusedException();
-                await RetireRemovedAsync(removed, packages).ConfigureAwait(false);
-                results.Add(new() { Change = PluginPackageChange.Stopped, Status = new() { Package = removed, State = PluginPackageState.Stopped } });
-            }
+                var inventory = ReadInventory(options);
+                var config = inventory.Config;
+                if (!config.Succeeded) throw new PluginConfigurationException();
+                var packages = inventory.Packages;
+                _diagnostics.RemoveWhere(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory);
+                _diagnostics.AddRange(inventory.Diagnostics.Where(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory));
+                foreach (var removed in RemovedPackages(packages))
+                {
+                    if (refuseStop?.Invoke(removed) == true) throw new PluginStopRefusedException();
+                    await RetireRemovedAsync(removed, packages).ConfigureAwait(false);
+                    results.Add(new() { Change = PluginPackageChange.Stopped, Status = new() { Package = removed, State = PluginPackageState.Stopped } });
+                }
 
-            foreach (var package in packages)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                results.Add(await ChangePackageAsync(options, config, package, packages, force: false, onlyWhenChanged: true, cancellationToken, refuseStop: refuseStop).ConfigureAwait(false));
-            }
-        }, cancellationToken).ConfigureAwait(false);
-        Notify(results);
+                foreach (var package in packages)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    results.Add(await ChangePackageAsync(options, config, package, packages, force: false, onlyWhenChanged: true, cancellationToken, refuseStop: refuseStop).ConfigureAwait(false));
+                }
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // A later refusal or cancellation does not undo packages already changed.
+            Notify(results);
+        }
         return results;
     }
 

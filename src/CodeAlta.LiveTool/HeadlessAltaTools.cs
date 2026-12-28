@@ -65,6 +65,12 @@ public sealed record HeadlessAltaToolsOptions
     /// for a host that only tests the providers it has.
     /// </summary>
     public IAltaProviderConfiguration? ProviderConfiguration { get; init; }
+
+    /// <summary>
+    /// Gets the plugin workshop for <c>alta plugin create|build|reload|refresh</c> in unrestricted sessions; null, the
+    /// default, leaves only read-only plugin inspection (<c>list</c>, <c>status</c>, <c>api</c>).
+    /// </summary>
+    public AltaPluginWorkshop? Plugins { get; init; }
 }
 
 /// <summary>
@@ -123,6 +129,15 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
         if (options.KeepsPreviews) services.Add(host.Previews);
         if (options.ModelServers is not null) services.Add(options.ModelServers);
         if (options.ProviderConfiguration is not null) services.Add(options.ProviderConfiguration);
+        if (options.Plugins is not null)
+        {
+            services.Add(options.Plugins);
+            // Workshop operations run code outside the normal command approval flow.
+            services.Add(new AltaCommandReviewPolicy(AcceptsCommands: true)
+            {
+                AcceptsCommandsOf = id => host.RuntimeService.GetPermissionPolicy(id ?? string.Empty) == SessionPermissionPolicy.Approve,
+            });
+        }
         var registry = new AltaCommandRegistry(options.Registry);
         var dispatcher = new AltaCommandDispatcher(registry, services);
         // The registry is a service too: alta tool list and alta tool capability list read it.

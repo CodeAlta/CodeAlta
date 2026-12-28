@@ -223,3 +223,17 @@
 /* The Mobile tab of a machine inside its section: it grows with its content, in the width of the page. */
 .machine-mobile .mobile-canvas { height: auto; overflow: visible; padding: 8px 0 0; }
 .machine-mobile-switch { margin: 0; }
+/* The plugins of a machine on its page: state, diagnostics, build errors, and build/reload/toggle controls. */
+.machine-plugins { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.machine-plugins li { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.16)); }
+.machine-plugins li:last-child { border-bottom: 0; }
+.machine-plugin-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.machine-plugin-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.machine-plugin-title code { font-size: 11px; }
+.machine-plugin-main small { overflow-wrap: anywhere; }
+.machine-plugin-meta { font-family: var(--bp-typography-family-mono); font-size: 11px; }
+.machine-plugin-problem { color: var(--orange, #d9822b); }
+.machine-plugin-errors { margin: 4px 0 0; padding: 6px 8px; border-radius: 6px; font-size: 11px; line-height: 1.4;
+  background: color-mix(in srgb, var(--red, #cd4246) 10%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.machine-plugin-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.machine-plugin-switch.bp6-switch { margin: 0; }

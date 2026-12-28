@@ -1455,4 +1455,11 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(ScopedAppearanceDto))]
 [JsonSerializable(typeof(SceneSelectionRequest))]
 [JsonSerializable(typeof(SceneResolveResponse))]
+[JsonSerializable(typeof(MachinePluginsView))]
+[JsonSerializable(typeof(MachinePluginView))]
+[JsonSerializable(typeof(MachinePluginEnableRequest))]
+[JsonSerializable(typeof(MachinePluginBuildRequest))]
+[JsonSerializable(typeof(MachinePluginChangeView))]
+[JsonSerializable(typeof(MachinePluginRefreshItemView))]
+[JsonSerializable(typeof(MachinePluginRefreshView))]
 internal sealed partial class DesktopJsonContext : JsonSerializerContext;

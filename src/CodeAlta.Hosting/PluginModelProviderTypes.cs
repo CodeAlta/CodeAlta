@@ -283,6 +283,51 @@ public sealed class PluginModelProviderTypes
         return registered;
     }
 
+    /// <summary>Registers a configured provider and records its owning plugin for live stop and reload checks.</summary>
+    /// <param name="registry">The registry to update.</param>
+    /// <param name="settings">The settings of the provider.</param>
+    /// <param name="stateRootPath">The state folder of the application.</param>
+    /// <returns>The provider descriptor, or null when the provider cannot be registered.</returns>
+    /// <exception cref="ArgumentNullException">The registry or settings are null.</exception>
+    /// <exception cref="ArgumentException">The state folder is empty.</exception>
+    /// <exception cref="InvalidOperationException">A model preparation still owns the provider runtime.</exception>
+    public ModelProviderDescriptor? RegisterProvider(ModelProviderRegistry registry, PluginProviderSettings settings, string stateRootPath)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
+        if (Find(settings.ProviderType) is not { } contribution ||
+            !TryCreateProviderRegistration(settings, stateRootPath, registry.SecretIssued, registry.BoundSecrets, out var descriptor, out var createRuntime))
+            return null;
+
+        registry.RegisterOrReplace(descriptor, createRuntime);
+        lock (_gate) _registered[descriptor.ProviderId.Value] = contribution;
+        return descriptor;
+    }
+
+    /// <summary>Removes providers of retired plugins and adds newly available providers without replacing unrelated runtimes.</summary>
+    /// <param name="registry">The registry previously populated by this instance.</param>
+    /// <param name="store">The configuration store.</param>
+    /// <param name="stateRootPath">The state folder of the application.</param>
+    /// <exception cref="ArgumentNullException">The registry or store is null.</exception>
+    /// <exception cref="ArgumentException">The state folder is empty.</exception>
+    /// <exception cref="InvalidOperationException">A model preparation still owns the provider runtime.</exception>
+    public void ApplyPluginChanges(ModelProviderRegistry registry, CodeAltaConfigStore store, string stateRootPath)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
+        var signature = Signature;
+        foreach (var key in GetStoppingProviders())
+        {
+            registry.Unregister(new ModelProviderId(key));
+            lock (_gate) _registered.Remove(key);
+        }
+
+        RegisterMissing(registry, store, stateRootPath, static _ => true, registerWaiting: true);
+        RegisteredSignature = signature;
+    }
+
     /// <summary>
     /// Registers the providers of the global configuration whose type a running plugin contributes, that are turned on, not
     /// registered, and kept by a filter: those left out when a secret they name could not be given, once it can. A provider
@@ -300,6 +345,10 @@ public sealed class PluginModelProviderTypes
         CodeAltaConfigStore store,
         string stateRootPath,
         Func<PluginProviderSettings, bool> include)
+        => RegisterMissing(registry, store, stateRootPath, include, registerWaiting: false);
+
+    private IReadOnlyList<ModelProviderDescriptor> RegisterMissing(ModelProviderRegistry registry, CodeAltaConfigStore store,
+        string stateRootPath, Func<PluginProviderSettings, bool> include, bool registerWaiting)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(store);
@@ -316,11 +365,12 @@ public sealed class PluginModelProviderTypes
             if (running.Contains(provider.ProviderKey) || Find(provider.ProviderType) is not { } contribution) continue;
             var settings = CreateSettings(provider, defaultProvider);
             if (!settings.IsEnabled || !include(settings)) continue;
-            if (!TryCreateProviderRegistration(settings, stateRootPath, registry.SecretIssued, registry.BoundSecrets, out var descriptor, out var createRuntime)) continue;
-            registry.RegisterOrReplace(descriptor, createRuntime);
-            registered.Add(descriptor);
-            // Its plugin owns it as it owns the others: it stops with that plugin.
-            lock (_gate) _registered = new Dictionary<string, PluginModelProviderContribution>(_registered, StringComparer.OrdinalIgnoreCase) { [descriptor.ProviderId.Value] = contribution };
+            if (RegisterProvider(registry, settings, stateRootPath) is { } descriptor)
+                registered.Add(descriptor);
+            else if (registerWaiting && RegisterWaiting(registry, settings) is { } waiting)
+            {
+                lock (_gate) _registered[waiting.ProviderId.Value] = contribution;
+            }
         }
 
         return registered;

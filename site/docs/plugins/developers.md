@@ -42,6 +42,8 @@ The agent follows the built-in `codealta-plugin-runtime` skill, which has sample
 
 The agent can call a tool its plugin adds in the same turn. With the [UI tools](../ui-tools.md), it also runs the plugin's command in the window and checks the result.
 
+CodeAlta Node (`altanode`) supports `alta plugin create`, `build`, `reload` and `refresh` in unrestricted sessions (without `open` or interactive Git review), and exposes `altanode plugins` plus the **Plugins** section on the machine's page in CodeAlta Desktop. Sandboxed sessions on a node can only run `alta plugin list`, `status` and `api`. The workshop also refuses changes when the session requires command review or has the shell turned off.
+
 CodeAlta TUI loads plugins when it starts: the agent writes the file and you restart. A session whose [permission mode](../workspace/settings.md#tool-permissions) asks before commands cannot create or build a plugin.
 
 ## Create a plugin

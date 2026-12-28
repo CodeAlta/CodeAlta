@@ -293,6 +293,7 @@ In **Settings** > **Fleet** > **Machines**, click the name of a CodeAlta Node ma
 | **Start at boot** | Whether the node starts when the machine does, with nobody logged in, in the words of `altanode status`; when it does not, the command to run on the machine that makes it so |
 | **Updates** | The version it runs. **Check for updates**, then **Update to** the version found: it switches once no session works |
 | **Connect a phone** | Serve the sessions of the machine to a phone: turn on **Serve the phone page**, then scan the QR code of its Mobile tab within five minutes. Only for a machine you manage by pairing; a machine that other people use does not serve the page ([On a node](../plugins/mobile.md#on-a-node)) |
+| **Plugins** | Its built-in plugins, local source plugins (`~/.alta/plugins`), and Git plugin declarations with their state and compiler errors. Turn plugins on or off, **Build and reload** a local source plugin, or **Refresh** changes on disk without restarting the node. Changes require a direct connection from a paired manager. Relayed connections are read-only. UI-only plugins appear as unsupported. Approve Git plugins interactively on the machine |
 | **Log** | **Show the log** reads its last lines |
 
 **Settings** > **Fleet** > **Machines** lists all your machines, whatever the way this computer reaches them: those paired with it, and those added through your server, marked **Through your server**. Both open their page; a machine of the server has nothing to forget here.
@@ -311,6 +312,7 @@ On the machine itself, the same is done with:
 | `altanode permission-mode` | Shows whether its sessions bypass permissions or ask first; `bypass` or `ask` changes it |
 | `altanode agents allow --space <id>` | Lets agents of other computers start sessions in a space (`deny` stops them; `--sandbox` and `--bypass` as on the page) |
 | `altanode mobile` | The page of the phones of the machine: its address and a QR code that connects one phone for five minutes; `on`, `off`, `set` and `reset` change it ([Mobile plugin](../plugins/mobile.md#on-a-node)) |
+| `altanode plugins` | Lists plugin states and build errors. Use `enable` or `disable` to change global settings, even when the node is stopped. A listening node also accepts `build`, `reload` and `refresh` for source plugins |
 
 A phone connected to this computer can also list and drive the sessions of the machines it reaches, when you turn that on: see [Other machines](../plugins/mobile.md#other-machines).
 

@@ -415,11 +415,8 @@ internal sealed partial class NodeProviders
             var settings = PluginModelProviderTypes.CreateSettings(provider, store.GetEffectiveDefaultProvider());
             if (!settings.IsEnabled) return true;
             var registry = host.ModelProviderRegistry;
-            if (types.TryCreateProviderRegistration(settings, Root, registry.SecretIssued, registry.BoundSecrets, out var descriptor, out var createRuntime))
-            {
-                registry.RegisterOrReplace(descriptor, createRuntime);
+            if (types.RegisterProvider(registry, settings, Root) is { } descriptor)
                 _ = PrepareAsync(descriptor.ProviderId);
-            }
 
             return true;
         }

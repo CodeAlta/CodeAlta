@@ -2,7 +2,7 @@
 // machinePage.browser.test.ts through `machineFixture`: what the page asks is recorded.
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { machines, type MachineDeviceView, type MachineManagement, type MachineProviderStatusView, type MachineServerLinkView, type MachineView, type SecretView, type VariableView, type ThisComputerView } from "#neoastra";
+import { machines, type MachineDeviceView, type MachineManagement, type MachinePluginView, type MachineProviderStatusView, type MachineServerLinkView, type MachineView, type SecretView, type VariableView, type ThisComputerView } from "#neoastra";
 import { ShellLanguageContext } from "../shellLanguage";
 import { MachinePage, type MachinePageApi } from "./MachinePage";
 import { MachinesSettings } from "./MachinesSettings";
@@ -223,7 +223,40 @@ const api: MachinePageApi = {
     return { status: "ok", message: null, json: JSON.stringify(nodeMobile.status()) };
   },
   joinServer: async request => { calls.push(JSON.stringify({ joinServer: [request.machineId, request.linkId] })); return { status: "ok", name: "build-box", words: "apple river stone cloud amber tiger", message: null }; },
+  plugins: async () => ({ status: "ok", message: null, started: true, pluginsDirectory: "/home/me/.alta/plugins", plugins: [...pluginList], problems: [] }),
+  setPluginEnabled: async request => {
+    calls.push(JSON.stringify({ setPluginEnabled: [request.id, request.enabled] }));
+    pluginList = pluginList.map(plugin => plugin.id === request.id
+      ? { ...plugin, enabled: request.enabled, state: request.enabled ? "running" : "disabled", canBuild: plugin.origin === "local" && request.enabled }
+      : plugin);
+    const updated = pluginList.find(plugin => plugin.id === request.id) ?? null;
+    return { status: "ok", message: null, change: request.enabled ? "started" : "stopped", plugin: updated };
+  },
+  buildPlugin: async request => {
+    calls.push(JSON.stringify({ buildPlugin: [request.id, request.force] }));
+    const found = pluginList.find(plugin => plugin.id === request.id) ?? null;
+    return { status: "ok", message: null, change: "built", plugin: found };
+  },
+  reloadPlugin: async request => {
+    calls.push(JSON.stringify({ reloadPlugin: [request.id, request.force] }));
+    pluginList = pluginList.map(plugin => plugin.id === request.id
+      ? { ...plugin, state: "running", sourceChanged: false, detail: null, errors: [] }
+      : plugin);
+    const updated = pluginList.find(plugin => plugin.id === request.id) ?? null;
+    return { status: "ok", message: null, change: "reloaded", plugin: updated };
+  },
+  refreshPlugins: async () => {
+    calls.push(JSON.stringify({ refreshPlugins: true }));
+    return { status: "ok", message: null, changes: [], unchanged: pluginList.length };
+  },
 };
+let pluginList: MachinePluginView[] = [
+  { id: "notes", name: "Notes", description: "Keeps short notes.", origin: "local", scope: "global", enabled: true, state: "failed",
+    canBuild: true, canToggle: true, sourceChanged: true, detail: "plugin.cs(5,1): error CS1002: ; expected",
+    errors: ["plugin.cs(5,1): error CS1002: ; expected"], diagnostics: [], path: "/home/me/.alta/plugins/notes" },
+  { id: "git", name: "Git", description: "Exposes GitHub, GitLab and Azure DevOps CLIs.", origin: "builtin", scope: "builtin", enabled: true, state: "running",
+    canBuild: false, canToggle: true, sourceChanged: false, detail: null, errors: [], diagnostics: [] },
+];
 let labels: string[] = ["gpu"];
 // A QR code as the plugin sends it: a pattern is enough to draw.
 const qrRows = Array.from({ length: 25 }, (_, y) => Array.from({ length: 25 }, (_, x) => ((x * 7 + y * 3) % 5 < 2) || (x < 7 && y < 7) ? "1" : "0").join(""));

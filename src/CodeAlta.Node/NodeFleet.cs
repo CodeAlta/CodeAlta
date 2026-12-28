@@ -177,6 +177,8 @@ internal sealed class NodeFleet : IAsyncDisposable
                 Providers = providers,
                 // The page of the phones, which the Mobile plugin of the node serves once its owner turned it on.
                 Mobile = new Plugins.NodeMobile(node.Host, node.Options.MobilePageRoot),
+                // The plugins of the node: inspect, enable/disable, and build/reload/refresh local source plugins.
+                Plugins = new Plugins.NodePlugins(node.Host, node.PluginProviderTypes),
                 IsSharedMachine = () => node.Automations?.IsSharedMachine() == true,
                 // The reads of sessions.read: the alta commands of the node, run for the person, each built by the node API.
                 Alta = async (args, maxBytes, token) =>

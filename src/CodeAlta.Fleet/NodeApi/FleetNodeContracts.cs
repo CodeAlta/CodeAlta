@@ -229,6 +229,21 @@ public static class FleetNodeMethods
     /// <summary>The owner's local control, or a paired device that manages the node: one call of the Mobile tab or of its settings page.</summary>
     public const string ControlMobileInvoke = "control.mobile.invoke";
 
+    /// <summary>The owner's local control, or a device that manages the node: its plugins, their state and diagnostics.</summary>
+    public const string ControlPluginsList = "control.plugins.list";
+
+    /// <summary>The owner's local control, or a paired device that manages the node: enables or disables a plugin in global config and applies it.</summary>
+    public const string ControlPluginsEnable = "control.plugins.enable";
+
+    /// <summary>The owner's local control, or a paired device that manages the node: compiles a local source plugin without replacing the running one.</summary>
+    public const string ControlPluginsBuild = "control.plugins.build";
+
+    /// <summary>The owner's local control, or a paired device that manages the node: builds and reloads (or starts) a local source plugin.</summary>
+    public const string ControlPluginsReload = "control.plugins.reload";
+
+    /// <summary>The owner's local control, or a paired device that manages the node: applies plugin changes on disk and in config without a restart.</summary>
+    public const string ControlPluginsRefresh = "control.plugins.refresh";
+
     /// <summary>The owner's local control, or a device that manages the node: the limits of the machine (sessions at work at once).</summary>
     public const string ControlLimitsGet = "control.limits.get";
 
@@ -370,6 +385,18 @@ public static class FleetNodeErrorCodes
 
     /// <summary>The request of an agent asks what the node cannot hold (a sandbox it does not have), or more than its policy allows.</summary>
     public const string AgentRequestDenied = "agents.denied";
+
+    /// <summary>The node cannot manage plugins (its plugin runtime is not started, or the host exposes none).</summary>
+    public const string PluginsUnavailable = "plugins.unavailable";
+
+    /// <summary>No plugin on the node matches that id.</summary>
+    public const string PluginNotFound = "plugin.not_found";
+
+    /// <summary>Changing or reloading the plugin would stop running provider sessions.</summary>
+    public const string PluginRunning = "plugin.running";
+
+    /// <summary>The plugin cannot be changed or built on a headless node (for example, an unapproved Git plugin or a built-in plugin build).</summary>
+    public const string PluginReadOnly = "plugin.read_only";
 }
 
 /// <summary>The parameters of <c>pair.redeem</c>.</summary>
@@ -1413,6 +1440,13 @@ public sealed record FleetAgentDeliveryAckParams(IReadOnlyList<string> Ids);
 [JsonSerializable(typeof(FleetMobileEnableParams))]
 [JsonSerializable(typeof(FleetMobileInvokeParams))]
 [JsonSerializable(typeof(FleetMobileInvokeResult))]
+[JsonSerializable(typeof(FleetPluginList))]
+[JsonSerializable(typeof(FleetPluginInfo))]
+[JsonSerializable(typeof(FleetPluginEnableParams))]
+[JsonSerializable(typeof(FleetPluginBuildParams))]
+[JsonSerializable(typeof(FleetPluginChangeResult))]
+[JsonSerializable(typeof(FleetPluginRefreshItem))]
+[JsonSerializable(typeof(FleetPluginRefreshResult))]
 [JsonSerializable(typeof(FleetMachineLimitsInfo))]
 [JsonSerializable(typeof(FleetSeatsSnapshot))]
 [JsonSerializable(typeof(FleetSeatRef))]

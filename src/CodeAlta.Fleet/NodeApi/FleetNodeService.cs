@@ -143,6 +143,9 @@ public sealed class FleetNodeServiceOptions
 
     /// <summary>Gets the page of the phones the host serves (its Mobile plugin); null for a host that serves none through the node API.</summary>
     public IFleetNodeMobile? Mobile { get; init; }
+
+    /// <summary>Gets the plugins management of the node (<c>control.plugins.*</c>); null for a host that exposes none through the node API.</summary>
+    public IFleetNodePlugins? Plugins { get; init; }
 }
 
 /// <summary>A device that paired with a node both ways: the node reaches it as a machine of its own, pinned to its key.</summary>
@@ -313,7 +316,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
             return;
         }
 
-        await ServeAsync(channel, false, trust, cancellationToken).ConfigureAwait(false);
+        await ServeAsync(channel, false, trust, relayed: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -362,9 +365,9 @@ public sealed partial class FleetNodeService : IAsyncDisposable
     /// <param name="cancellationToken">Ends the channel.</param>
     /// <returns>A task that completes once the channel closed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="channel"/> is null.</exception>
-    public Task ServeAsync(FleetChannel channel, bool fromThisMachine, CancellationToken cancellationToken) => ServeAsync(channel, fromThisMachine, _trusted, cancellationToken);
+    public Task ServeAsync(FleetChannel channel, bool fromThisMachine, CancellationToken cancellationToken) => ServeAsync(channel, fromThisMachine, _trusted, relayed: false, cancellationToken);
 
-    private async Task ServeAsync(FleetChannel channel, bool fromThisMachine, IDeviceTrustPolicy trust, CancellationToken cancellationToken)
+    private async Task ServeAsync(FleetChannel channel, bool fromThisMachine, IDeviceTrustPolicy trust, bool relayed, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(channel);
         var isOwner = channel.RemoteFingerprint == _options.Identity.Fingerprint;
@@ -377,7 +380,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
                 return;
             }
 
-            var caller = new FleetNodeCaller(channel.Connection, channel.RemoteDeviceId, channel.RemoteFingerprint, isOwner, channel.Client?.Kind) { Trust = trust };
+            var caller = new FleetNodeCaller(channel.Connection, channel.RemoteDeviceId, channel.RemoteFingerprint, isOwner, channel.Client?.Kind) { Trust = trust, IsRelayed = relayed };
             Register(caller);
             if (!_callers.TryAdd(channel.Connection, caller)) return;
             try
@@ -473,6 +476,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
             RegisterSeats(caller, Access.Owner, Access.Owner);
             RegisterPeople(caller, Access.Owner);
             RegisterMobile(caller, Access.Owner);
+            RegisterPlugins(caller, Access.Owner, Access.Owner);
             RegisterModelServers(caller, owner: true);
             // The owner may bring a session to its own node (altanode remote <machine> move), and read its moves.
             RegisterMoves(caller, Access.Owner);
@@ -565,6 +569,8 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         RegisterPeople(caller, Access.ManagePaired);
         // Who shows a pairing code of the page of the phones holds the sessions of the machine: a device paired to manage it only.
         RegisterMobile(caller, Access.ManagePaired);
+        // Plugins are read by any manager; enabling, building and reloading runs code on the machine, so only a paired manager changes them.
+        RegisterPlugins(caller, Access.Manage, Access.ManagePaired with { DirectOnly = true });
         RegisterModelServers(caller, owner: false);
     }
 
@@ -580,7 +586,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
 
     // Who may call a method: anyone on the channel (pairing), the owner's local control, or a trusted device with a permission;
     // PairedOnly asks that the node trust the device itself, by its pairing, and not through the device list of an organization.
-    private readonly record struct Access(DevicePermissions Required, bool AnyoneMayCall, bool OwnerOnly, bool PairedOnly = false)
+    private readonly record struct Access(DevicePermissions Required, bool AnyoneMayCall, bool OwnerOnly, bool PairedOnly = false, bool DirectOnly = false)
     {
         public static Access Anyone => new(DevicePermissions.None, true, false);
         public static Access Owner => new(DevicePermissions.None, false, true);
@@ -706,6 +712,8 @@ public sealed partial class FleetNodeService : IAsyncDisposable
             throw new FleetException(FleetErrorCodes.Forbidden, null, $"This device may not do this on the node (it needs {string.Join(", ", Describe(access.Required & ~device.Permissions))}).");
         }
 
+        if (access.DirectOnly && caller.IsRelayed)
+            throw new FleetException(FleetErrorCodes.Forbidden, null, "Connect directly to the paired node to change plugins.");
         if (access.PairedOnly && _trusted.FindTrusted(caller.Fingerprint) is null)
             throw new FleetException(FleetErrorCodes.Forbidden, null, "Only a computer paired with this machine may do this, not one that reaches it through a server: run altanode pair --manage on the machine, then pair this computer with the link.");
         return device;
@@ -780,6 +788,8 @@ internal sealed class FleetNodeCaller(FleetConnection connection, string deviceI
     public bool IsOwner { get; } = isOwner;
 
     public string? ClientKind { get; } = clientKind;
+
+    public bool IsRelayed { get; init; }
 
     /// <summary>Gets the trust the calls of the channel are checked against at each call: the paired devices, and on a relayed channel the members of the organization.</summary>
     public required IDeviceTrustPolicy Trust { get; init; }
