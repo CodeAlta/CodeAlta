@@ -61,15 +61,18 @@ for (const light of [false, true]) {
       assert.deepEqual(await page.evaluate(texts(".message-user .script-presented-part h2")), ["Reading", "Findings"], "what the run presented, from its records");
       assert.equal(await page.evaluate(`document.querySelector('.script-result-outcome').textContent`), "Script completed · 4.0 s · 2 calls");
       assert.deepEqual(await page.evaluate(texts(".script-result-open")), ["Open run"]);
-      // The value is folded, and no Markdown: its text is plain, in the font of code.
+      // The value is folded, and no Markdown: formatted decoded text by default, with a Raw JSON toggle.
       assert.equal(await page.evaluate(`document.querySelector('.script-result-value').open`), false);
       assert.equal(await page.evaluate(`document.querySelector('.message-user .message-body > .markdown-content')`), null, "no body");
       await page.click(".script-result-value > summary");
       await page.until(`document.querySelector('.script-result-value').open`, "the value open");
-      const shown = await page.evaluate<string>(`document.querySelector('.script-result-text').textContent`);
-      assert.match(shown, /^\{\n {2}"issues": 2,/u);
-      assert.match(shown, /\/\/ <summary> \*not\* Markdown/u, "as written");
-      assert.match(await page.evaluate<string>(`getComputedStyle(document.querySelector('.script-result-text')).fontFamily`), /mono|consol|cascadia|courier/iu);
+      const formatted = await page.evaluate<string>(`document.querySelector('.script-result-value .script-value-text').textContent`);
+      assert.match(formatted, /public sealed class Parser\n\{\n {4}\/\/ <summary> \*not\* Markdown/u, "decoded multiline text, still literal plain text");
+      assert.match(await page.evaluate<string>(`getComputedStyle(document.querySelector('.script-result-value .script-value-text')).fontFamily`), /mono|consol|cascadia|courier/iu);
+      await page.clickText(".script-result-value .script-view-toggle button", "Raw");
+      await page.until(`!!document.querySelector('.script-result-value .script-result-raw')`, "raw JSON view");
+      const raw = await page.evaluate<string>(`document.querySelector('.script-result-value .script-result-raw').textContent`);
+      assert.match(raw, /^\{\n {2}"issues": 2,/u);
       await page.click(".script-result-open");
       await page.until(`presentedFixture.state.runs.length === 1`, "the tab of the run asked for");
       await shot(page, `presented-result-${theme}`);
@@ -97,6 +100,10 @@ test("the tab of a run shows what it presented, and its value as plain text or, 
     await page.until(`document.querySelectorAll('.workflow-run-section h3').length >= 4`, "the tab of the run");
     assert.deepEqual(await page.evaluate(texts(".workflow-run-section h3")), ["Timeline", "Presented", "Result", "Script"]);
     assert.equal(await page.evaluate(`document.querySelectorAll('.workflow-run-section .script-presented-part li').length`), 12, "the parts whole");
+    assert.match(await page.evaluate<string>(`document.querySelector('.workflow-run-section .script-value-text').textContent`),
+      /public sealed class Parser\n\{\n {4}\/\/ <summary> \*not\* Markdown/u, "formatted decoded multiline value in the run tab");
+    await page.clickText(".workflow-run-section .script-view-toggle button", "Raw");
+    await page.until(`!!document.querySelector('.workflow-run-value')`, "raw JSON view in the run tab");
     assert.match(await page.evaluate<string>(`document.querySelector('.workflow-run-value').textContent`), /^\{\n {2}"issues": 2,/u);
     await shot(page, "presented-tab");
     await page.evaluate(`presentedFixture.clear(); presentedFixture.renderTab(true)`);

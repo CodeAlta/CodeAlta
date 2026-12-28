@@ -18,6 +18,12 @@ import { ScriptRunView } from "./scriptCard/ScriptRunView";
 import { ToolStateTag } from "./ToolCallChrome";
 import { isMemoryCommand } from "./memory/memoryNote";
 import { MemorySettingsLink } from "./memory/memoryTimeline";
+import { MarkdownContent, MarkdownLinkScopeContext, MarkdownLinksContext } from "./MarkdownContent";
+import { hasWorkflowBlock } from "./workflows/runFlow";
+import { parseScriptResult } from "./workflows/scriptResult";
+import { parseScriptStatusDuration } from "./workflows/scriptResultFormat";
+import { ScriptResultView } from "./workflows/ScriptResultView";
+import { ScriptSource } from "./workflows/ScriptSource";
 
 /** The icon that stands for a call: what it does when that is known, a tool otherwise. */
 export function toolIcon(call: Pick<ToolCall, "name" | "kind">, family: ToolFamily): IconName {
@@ -131,6 +137,13 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
   const images = identity?.images?.length ? <ToolImages images={identity.images} source={imageSource} /> : undefined;
   // A call of alta memory: what it saved or read is in Settings > Memory.
   const memoryCall = isMemoryCommand(call.name, call.command);
+  const parsedScript = useMemo(() => family === "script" && shown.output ? parseScriptResult(shown.output.text) : null, [family, shown.output]);
+  const scriptDuration = useMemo(() => parseScriptStatusDuration(parsedScript?.status), [parsedScript?.status]);
+  const openLink = useContext(MarkdownLinksContext);
+  const linkScope = useContext(MarkdownLinkScopeContext);
+  const openScriptLink = openLink ? (address: string) => openLink(address, linkScope) : null;
+  const scriptCode = typeof args?.code === "string" ? args.code : call.arguments?.text ?? "";
+  const scriptCallCount = item.scriptCalls?.length ?? 0;
 
   return <dialog ref={dialog} className="app-dialog tool-call-dialog" aria-labelledby={id} data-tool-family={family} data-tool-state={call.state}
     onClick={event => { if (!composing.current && isDialogBackdrop(event)) onClose(); }}
@@ -145,8 +158,9 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
           {t(background === "running" ? "Running in the background" : background === "failed" ? "Failed in the background" : "Stopped in the background")}</Tag>}</span>}
       preferredSize={viewport => ({ width: Math.min(980, viewport.width - 40), height: Math.min(700, viewport.height - 40) })}
       onClose={onClose} closeLabel={t("Close")} closeRef={closeButton}>
-      {(duration !== null || exitCode !== null || directory || timeout !== null || written || files.length > 0 || memoryCall) && <div className="tool-summary">
-        {duration !== null && <span className="tool-fact" title={t("Duration")}><AppIcon name="reminder" size={13} />{formatDuration(duration)}</span>}
+      {(duration !== null || exitCode !== null || directory || timeout !== null || written || files.length > 0 || memoryCall || scriptCallCount > 0) && <div className="tool-summary">
+        {duration !== null && <span className="tool-fact" title={t("Tool execution time (excludes model thinking)")}><AppIcon name="reminder" size={13} />{formatDuration(duration)}</span>}
+        {scriptCallCount > 0 && <span className="tool-fact"><AppIcon name="tool" size={13} />{scriptCallCount === 1 ? t("1 call") : t("{count} calls", { count: scriptCallCount })}</span>}
         {exitCode !== null && <Tag minimal intent={exitCode === 0 ? "success" : "danger"} className="tool-exit">{t("Exit code {code}", { code: exitCode })}</Tag>}
         {shell?.sandbox?.outside && <Tag minimal intent="warning" className="tool-outside-sandbox" icon={<AppIcon name="warning" size={12} />}
           title={shell.sandbox.text}>{t("Outside the sandbox")}</Tag>}
@@ -160,15 +174,38 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
       {error && <Callout compact intent="danger" className="tool-error">{error}</Callout>}
       <Tabs id={`${id}-tabs`} className="tool-tabs" selectedTabId={tab} onChange={value => setTab(String(value))} renderActiveTabPanelOnly>
         <Tab id="main" disabled={false} title={t(family === "shell" ? "Output" : family === "read" ? "File" : family === "edit" ? "Changes" : family === "script" ? "Console" : "Result")} panel={<div className="tool-panel" data-view={family}>
-          {family === "script" ? <>{item.scriptRun && <ScriptRunView run={item.scriptRun} title={item.scriptTitle ?? null} />}{item.scriptCalls && <ScriptCalls calls={item.scriptCalls} />}<GenericView call={{ ...shown, arguments: null }} args={null} images={images} /></>
+          {family === "script" ? <>
+            {item.scriptRun && <ScriptRunView run={item.scriptRun} title={item.scriptTitle ?? null} />}
+            {item.scriptCalls && <ScriptCalls calls={item.scriptCalls} expandable reader={reader} />}
+            {parsedScript ? <div className="script-console-result" data-phase={parsedScript.phase}>
+              <div className="script-result-status">
+                <span className="script-result-outcome">{parsedScript.status}</span>
+                {parsedScript.fullResult && openScriptLink && <button type="button" className="quiet-button script-result-open"
+                  title={t("Only the start and the end of {characters} characters are shown.", { characters: parsedScript.fullResult.characters })}
+                  onClick={() => openScriptLink(parsedScript.fullResult!.path)}><AppIcon name="file" size={13} />{t("Open the full result")}</button>}
+              </div>
+              {parsedScript.notes && <div className="tool-markdown script-console-notes"><MarkdownContent source={parsedScript.notes} timelineCodeBlocks onOpenLink={openScriptLink} /></div>}
+              {parsedScript.presented && !(item.scriptRun && hasWorkflowBlock(item.scriptRun)) && <section className="tool-section">
+                <header><h3>{t("Presented")}</h3></header>
+                <div className="tool-markdown"><MarkdownContent source={parsedScript.presented} timelineCodeBlocks onOpenLink={openScriptLink} /></div>
+              </section>}
+              {parsedScript.result !== null && <section className="tool-section">
+                <header><h3>{t("Result")}</h3></header>
+                <ScriptResultView result={parsedScript.result} forUser={item.scriptRun?.forUser === true} onOpenLink={openScriptLink} showCopy rawCopyText={shown.output?.text} />
+              </section>}
+              {shown.output?.partial && <p className="tool-partial">{t("The rest is too long to show.")}</p>}
+              {images}
+            </div> : <GenericView call={{ ...shown, arguments: null }} args={null} images={images} />}
+          </>
             : family === "shell" ? <><ShellView call={shown} live={live} settled={settled} />{images}</>
             : family === "edit" ? <><EditView call={shown} args={args} />{images}</>
               : family === "read" ? <ReadView call={shown} args={args} images={images} />
                 : <GenericView call={shown} args={args} images={images} />}
         </div>} />
         {family === "script" && <Tab id="script" disabled={false} title={t("Script")} panel={<div className="tool-panel" data-view="script-source">
-          <CodeBlock text={typeof args?.code === "string" ? args.code : call.arguments?.text ?? ""} language="javascript" /></div>} />}
-        <Tab id="details" disabled={false} title={t("Details")} panel={<div className="tool-panel" data-view="details"><DetailsView item={item} call={call} duration={duration} /></div>} />
+          {scriptCode ? <ScriptSource source={scriptCode} className="tool-script-source" showCopy /> : <CodeBlock text="" language="javascript" />}
+        </div>} />}
+        <Tab id="details" disabled={false} title={t("Details")} panel={<div className="tool-panel" data-view="details"><DetailsView item={item} call={call} duration={duration} scriptDuration={scriptDuration} /></div>} />
       </Tabs>
     </AppWindowSurface>
   </dialog>;

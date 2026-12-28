@@ -3,13 +3,14 @@ import { AppIcon } from "../AppIcon";
 import { MarkdownContent } from "../MarkdownContent";
 import { useShellLanguage } from "../shellLanguage";
 import { OpenRunContext } from "./openRun";
-import { plainResult, type ScriptResult } from "./scriptResult";
+import { type ScriptResult } from "./scriptResult";
+import { ScriptResultView } from "./ScriptResultView";
 
 /**
  * What a card of the result of a script says beside the result itself: how the run ended, the file that keeps the whole
  * of a long result, the tab of the run, and what the run wrote (its output, its profile, an error), folded when there is
- * a result to read. The value of a run an agent reads is data for that agent: `foldResult` shows it folded, as plain text,
- * as the output of a tool.
+ * a result to read. The value of a run an agent reads is data for that agent: `foldResult` shows it folded, formatted with
+ * decoded multiline text and a Raw toggle, never as Markdown.
  */
 export function ScriptResultFacts({ result, run, onOpenLink, foldResult = false }: {
   result: ScriptResult;
@@ -41,7 +42,7 @@ export function ScriptResultFacts({ result, run, onOpenLink, foldResult = false 
     </details>}
     {foldResult && result.result !== null && <details className="script-result-notes script-result-value">
       <summary>{t("Result")}</summary>
-      <pre className="script-result-text">{plainResult(result.result)}</pre>
+      <ScriptResultView result={result.result} className="script-result-folded" />
     </details>}
   </div>;
 }

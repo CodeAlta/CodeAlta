@@ -40,6 +40,18 @@ test("a closed activity is one line: the thought, the counts and the time, witho
   assert.doesNotMatch(html, /timeline-activity-succeeded|timeline-activity-running/, "an activity that is over keeps only what failed");
   assert.match(html, /timeline-activity-failed/);
   assert.match(html, /3s</, "the time from its first record to its last");
+  assert.match(html, /class="timeline-activity-duration" title="Total activity time/, "duration explains total activity time");
+});
+
+test("activity duration tooltip distinguishes total activity time from tool execution time", () => {
+  const entries = [
+    entry("01", { kind: "User" }),
+    entry("17", { eventType: "sessionUpdate", kind: "ModelChanged", contentId: null, text: "Model", details: '{"modelId":"gpt"}' }),
+    call("22", "exec-1", "Started", "exec"),
+    call("23", "exec-1", "Completed", "exec"),
+  ];
+  const html = render(entries, false, false);
+  assert.match(html, /title="Total activity time: 6s \(includes model thinking · tool execution: 1\.0 s\)"/);
 });
 
 test("a live activity moves, counts its calls and shows its last steps", () => {

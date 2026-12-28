@@ -70,11 +70,26 @@ const runOf = (records: WorkflowRecordItem[], runId: string) => scriptRunOf(reco
 const state = { opened: [] as string[], runs: [] as string[], copied: [] as string[], reruns: [] as string[], stops: [] as string[], calls: [] as string[], reads: 0, gone: 0,
   mermaid: "flowchart LR\n  s0[\"Find the failing tests · completed\"]:::completed\n" };
 Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { state.copied.push(text); } } });
-const detail = (): WorkflowRunDetailResponse => ({
+const detail = (simple = false): WorkflowRunDetailResponse => simple ? ({
+  status: "ok",
+  run: { id: "run-simple", sessionId: "session-1", title: "Inspect std.sys", state: "completed", startedAt: at(0), endedAt: at(1), callId: "exec-1", calls: 2 },
+  records: [item("RunStarted", 0, { text: "Inspect std.sys" }), item("RunEnded", 1, { phase: "completed" })],
+  source: 'return (await Promise.allSettled(["blood show std.sys.Host | head -25","blood show std.sys.Clock | head -25"].map(command=>tools.shell_command({command})))).map(r=>r.value??r.reason)',
+  result: 'Script completed · 922 ms · 2 calls\nResult:\n```json\n[{"exitCode":0,"stdout":"1 | namespace std;\\n2 | pub layer Host","stderr":"","workingDirectory":"/repo"}]\n```\n',
+  mermaid: null,
+  calls: [
+    { activityId: "exec-1/1", name: "shell_command", phase: "completed", stepId: null, summary: "blood show std.sys.Host | head -25", isCommand: true,
+      command: "blood show std.sys.Host | head -25", workingDirectory: "/repo", exitCode: 0, error: null,
+      arguments: '{"command":"blood show std.sys.Host | head -25"}',
+      output: "exit_code: 0\nworking_directory: /repo\nstdout:\n1 | namespace std;\n2 | pub layer Host\nstderr:\n(empty)",
+      diff: null, startedAt: at(0), endedAt: at(1) },
+  ],
+}) : ({
   status: "ok", run: { id: "run-7f3c2a", sessionId: "session-1", title: "Fix failing tests", state: "running", startedAt: at(0), endedAt: null, callId: "call-1", calls: 60 },
-  records: fanOut(), source: "export const meta = { name: \"fix-failing-tests\" };\nreturn 1;", result: null, mermaid: state.mermaid,
+  records: fanOut(), source: "export const meta = { name: \"fix-failing-tests\" };\nreturn 1;", result: null, mermaid: state.mermaid, calls: null,
 });
-const api = { runDetail: async () => { state.reads++; return detail(); },
+let tabSimple = false;
+const api = { runDetail: async () => { state.reads++; return detail(tabSimple); },
   stop: async ({ runId }: { runId: string }) => { state.stops.push(runId); return { status: "ok", message: null }; } } as unknown as WorkflowsApi;
 const links = { title: (id: string) => id.startsWith("child-") ? `Fix ${id}` : id === "session-1" ? "Fix the tests" : null, open: (id: string) => { state.opened.push(id); } };
 const actions: ScriptRunActions = {
@@ -134,8 +149,9 @@ const fixture = {
       Array.from({ length: count }, (_, index) => createElement(WorkflowBlock, { key: index, run, title: `Research ${index}`, rowKey: `row-${index}` }))), null, true)));
   },
   /** The tab of the run. */
-  renderTab() {
-    flushSync(() => root.render(wrap(createElement(RunTab, { api, epoch: "epoch", runId: "run-7f3c2a", visible: true, onActivate: () => { },
+  renderTab(simple = false) {
+    tabSimple = simple;
+    flushSync(() => root.render(wrap(createElement(RunTab, { api, epoch: "epoch", runId: simple ? "run-simple" : "run-7f3c2a", visible: true, onActivate: () => { },
       onGone: () => { state.gone++; }, write: async (text: string) => { state.copied.push(text); } }), null)));
   },
   /** Goes to the place of a background task in what is drawn, as the list of the composer does. */

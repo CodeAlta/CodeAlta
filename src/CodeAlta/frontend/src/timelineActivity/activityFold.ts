@@ -88,6 +88,8 @@ export type ActivitySummary = Readonly<{
   /** The time of its first and of its last record, in milliseconds, NaN when unknown. */
   startedAt: number;
   endedAt: number;
+  /** Wall-clock time spent executing tool calls (merged intervals, excluding model thinking), or null when unknown. */
+  toolsDurationMs: number | null;
   /** Its newest steps, oldest first: the progress lines of an activity that goes on. */
   latest: readonly ActivityStep[];
   /** The short names of the first different steps it took, such as "write_file" or "Bash wc". */
@@ -120,6 +122,7 @@ export function activitySummary(groups: readonly TimelineGroup[], backgroundCall
   let headline: string | null = null;
   let tools = 0, succeeded = 0, failed = 0, running = 0, thoughts = 0, jobs = 0, added = 0, removed = 0;
   let startedAt = NaN, endedAt = NaN;
+  const intervals: [number, number][] = [];
   const steps: ActivityStep[] = [];
   for (const group of groups) for (const row of group.rows) {
     const item = itemOf(row);
@@ -128,8 +131,12 @@ export function activitySummary(groups: readonly TimelineGroup[], backgroundCall
       if (!(time >= startedAt)) startedAt = time;
       if (!(time <= endedAt)) endedAt = time;
     }
+    const callStart = Date.parse(item.toolCall?.startedAt ?? "");
     const ended = Date.parse(item.toolCall?.endedAt ?? "");
     if (Number.isFinite(ended) && !(ended <= endedAt)) endedAt = ended;
+    if (item.category === "tool" && Number.isFinite(callStart) && Number.isFinite(ended) && ended >= callStart) {
+      intervals.push([callStart, ended]);
+    }
     if (item.category === "reasoning") {
       thoughts++;
       const line = thoughtHeadline(item.markdown);
@@ -155,7 +162,26 @@ export function activitySummary(groups: readonly TimelineGroup[], backgroundCall
     const name = stepName(step);
     if (!names.includes(name)) names.push(name);
   }
-  return { headline, tools, succeeded, failed, running, thoughts, jobs, added, removed, startedAt, endedAt, latest: steps.slice(-latestSteps), names };
+  const toolsDurationMs = mergedIntervalDuration(intervals);
+  return { headline, tools, succeeded, failed, running, thoughts, jobs, added, removed, startedAt, endedAt, toolsDurationMs, latest: steps.slice(-latestSteps), names };
+}
+
+function mergedIntervalDuration(intervals: readonly [number, number][]): number | null {
+  if (intervals.length === 0) return null;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let [curStart, curEnd] = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const [s, e] = sorted[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  return total + (curEnd - curStart);
 }
 
 /**

@@ -58,4 +58,16 @@ export const timelineActivityMessages = {
     "Außerhalb der Sandbox blockiert",
     "サンドボックス外でブロック",
     "在沙箱外被阻止"],
+  "Total activity time (includes model thinking)": [
+    "Tiempo total de la actividad (incluye el razonamiento del modelo)",
+    "Durée totale de l’activité (réflexion du modèle incluse)",
+    "Gesamtdauer der Aktivität (inklusive Denken des Modells)",
+    "アクティビティの合計時間（モデルの推論時間を含む）",
+    "活动总耗时（包含模型思考时间）"],
+  "Total activity time: {total} (includes model thinking · tool execution: {tools})": [
+    "Tiempo total de la actividad: {total} (incluye el razonamiento del modelo · ejecución de herramientas: {tools})",
+    "Durée totale de l’activité : {total} (réflexion du modèle incluse · exécution des outils : {tools})",
+    "Gesamtdauer der Aktivität: {total} (inkl. Denken des Modells · Werkzeugausführung: {tools})",
+    "アクティビティの合計時間: {total}（モデルの推論を含む・ツール実行: {tools}）",
+    "活动总耗时：{total}（包含模型思考 · 工具执行：{tools}）"],
 } as const;

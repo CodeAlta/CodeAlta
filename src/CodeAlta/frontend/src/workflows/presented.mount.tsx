@@ -48,7 +48,7 @@ const detail = (forUser: boolean): WorkflowRunDetailResponse => ({
   status: "ok", run: { id: "run-1", sessionId: "session", title: "Review PR 231", state: "completed", startedAt: at(2), endedAt: at(7), callId: "call-1", calls: 2 },
   records: records(forUser).map((record): WorkflowRecordItem => ({ kind: record.kind!, activityId: record.activityId, phase: record.phase,
     text: record.kind === "Presented" && record.activityId === "review" ? whole : record.text, details: record.details ?? JSON.stringify({}), timestamp: record.timestamp })),
-  source: "present(\"## Reading\");\nreturn data;", result: resultText(forUser).slice(resultText(forUser).indexOf("\n") + 1), mermaid: null,
+  source: "present(\"## Reading\");\nreturn data;", result: resultText(forUser).slice(resultText(forUser).indexOf("\n") + 1), mermaid: null, calls: null,
 });
 let tabForUser = false;
 const api = { runDetail: async () => detail(tabForUser), stop: async () => ({ status: "ok", message: null }) } as unknown as WorkflowsApi;

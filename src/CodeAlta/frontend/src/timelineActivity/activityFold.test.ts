@@ -173,3 +173,27 @@ test("activityDenials collects user-denied and outside-sandbox-denied tool calls
   ]);
   assert.equal(activityHolds(activity.groups, /api\.github\.com/giu), true);
 });
+
+test("activitySummary computes wall-clock tool execution time separately from total activity elapsed time", () => {
+  // Model changed at 00:00:17, exec ran 00:00:22 -> 00:00:23 (1s tool execution inside 6s total activity).
+  const modelAt17 = entry("1", { eventType: "sessionUpdate", kind: "ModelChanged", contentId: null, timestamp: "2026-10-16T00:00:17Z", text: "Model", details: '{"modelId":"gpt"}' });
+  const execStart = { ...call("2", "exec-1", "Started", "code"), timestamp: "2026-10-16T00:00:22Z" };
+  const execEnd = { ...call("3", "exec-1", "Completed", "code"), timestamp: "2026-10-16T00:00:23Z" };
+  const blocks = fold([prompt("0"), modelAt17, execStart, execEnd]);
+  const activity = blocks[1];
+  if (activity.kind !== "activity") return assert.fail("expected folded activity");
+  const summary = activitySummary(activity.groups);
+  assert.equal(summary.endedAt - summary.startedAt, 6000);
+  assert.equal(summary.toolsDurationMs, 1000);
+
+  // Overlapping parallel tool calls merge their wall-clock intervals instead of double-counting.
+  const parallel = fold([
+    prompt("0"),
+    { ...call("1", "a", "Started"), timestamp: "2026-10-16T00:00:10Z" },
+    { ...call("2", "b", "Started"), timestamp: "2026-10-16T00:00:11Z" },
+    { ...call("3", "a", "Completed"), timestamp: "2026-10-16T00:00:13Z" },
+    { ...call("4", "b", "Completed"), timestamp: "2026-10-16T00:00:14Z" },
+  ]);
+  if (parallel[1].kind !== "activity") return assert.fail("expected folded activity");
+  assert.equal(activitySummary(parallel[1].groups).toolsDurationMs, 4000);
+});

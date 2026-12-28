@@ -5,6 +5,7 @@ import { BackgroundCallsContext } from "../BackgroundTaskViews";
 import { PaneObservingContext } from "../hostReadsContext";
 import { useShellLanguage } from "../shellLanguage";
 import { commandPreview } from "../TimelineMessage";
+import { formatDuration } from "../toolCall";
 import { TimelineGroupView } from "../TimelineEntryGroup";
 import { TimelineImages } from "../TimelineImageStrip";
 import { combinedImageSource, type TimelineImagePart } from "../timelineImages";
@@ -105,6 +106,10 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
   const now = useNow(live && observing);
   const bodyId = useId();
   const duration = activityDuration((live ? Math.max(now, summary.endedAt) : summary.endedAt) - summary.startedAt);
+  const durationTitle = !duration ? undefined
+    : summary.toolsDurationMs !== null
+      ? t("Total activity time: {total} (includes model thinking · tool execution: {tools})", { total: duration, tools: formatDuration(summary.toolsDurationMs) })
+      : t("Total activity time (includes model thinking)");
   const state = live ? "running" : summary.failed > 0 ? "failed" : "done";
   // Without a thought of the model, the line says that tools are called, and which ones.
   // The strip stays under the folded line once the work is over; opened, the rows show each image where it was read.
@@ -148,7 +153,7 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
         {summary.failed > 0 && <span className="timeline-activity-failed" title={t("{count} failed", { count: summary.failed })}><AppIcon name="close" size={12} />{summary.failed}</span>}
         {live && summary.running > 0 && <span className="timeline-activity-running" title={t("{count} running", { count: summary.running })}><ActivitySpinner size={9} />{summary.running}</span>}
         {(summary.added > 0 || summary.removed > 0) && <span className="file-counts" title={t("Lines added and removed")}><b>+{summary.added}</b> <em>−{summary.removed}</em></span>}
-        {duration && <span className="timeline-activity-duration"><AppIcon name="timer" size={12} />{duration}</span>}
+        {duration && <span className="timeline-activity-duration" title={durationTitle}><AppIcon name="timer" size={12} />{duration}</span>}
       </span>
     </button>
     {!expanded && live && summary.latest.length > 0 && <ol className="timeline-activity-steps" aria-label={t("Latest steps")}>

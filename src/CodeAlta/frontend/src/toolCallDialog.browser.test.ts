@@ -32,7 +32,10 @@ test("the window of a tool call follows it: live output, then its record, with a
   try {
     await build({ entryPoints: [fileURLToPath(new URL("./toolCallDialog.mount.tsx", import.meta.url))], outfile: join(root, "fixture.js"), bundle: true, platform: "browser", format: "iife" });
     await writeFile(join(root, "style.css"), await readFile(new URL("../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8")
-      + await readFile(new URL("../node_modules/@xterm/xterm/css/xterm.css", import.meta.url), "utf8") + await readFile(new URL("./style.css", import.meta.url), "utf8"));
+      + await readFile(new URL("../node_modules/@xterm/xterm/css/xterm.css", import.meta.url), "utf8")
+      + await readFile(new URL("./style.css", import.meta.url), "utf8")
+      + await readFile(new URL("./scriptCard/scriptCard.css", import.meta.url), "utf8")
+      + await readFile(new URL("./workflows/workflows.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body class="bp6-dark"><div id="root"></div><script src="fixture.js"></script></body></html>');
     browser = spawn(edge!, [...browserBaseArgs, "--window-size=1400,1000",
@@ -152,6 +155,73 @@ test("the window of a tool call follows it: live output, then its record, with a
       { path: "result.content", text: long.split("\n").map((line, index) => `${String(index + 1).padStart(5)}: ${line}`).join("\n"), truncated: false }] }) });
     assert.equal(await wait(`${dialog}?.querySelectorAll('.tool-read .tool-code-line').length===400`), true);
     assert.equal(await evaluate(fits(".tool-code-lines")), true, "A long file scrolls under its name.");
+
+    // An exec script call: call summaries & expandable call inspection, decoded Formatted/Raw result, pretty-printed Script tab, and clear Duration details.
+    const compactCode = 'return (await Promise.allSettled(["blood show std.sys.Host | head -25","blood show std.sys.Clock std.sys.Clock.Fixed | head -25; cat main.blood"].map(command=>tools.shell_command({command})))).map(r=>r.value??r.reason)';
+    const execArgsJson = JSON.stringify({ code: compactCode });
+    const execResultJson = JSON.stringify([
+      { exitCode: 0, stdout: "1 | namespace std;\n2 | pub layer std.sys.Host = {}", stderr: "", workingDirectory: "/home/bh/dev/scratch" },
+      { exitCode: 0, stdout: "// std.sys.Clock\n1 | namespace std;", stderr: "", workingDirectory: "/home/bh/dev/scratch" },
+    ]);
+    const execResultText = `Script completed · 922 ms · 2 calls\nResult:\n\`\`\`json\n${execResultJson}\n\`\`\`\n`;
+    const sub1Args = JSON.stringify({ command: "blood show std.sys.Host | head -25", workdir: "/home/bh/dev/scratch" });
+    const sub2Args = JSON.stringify({ command: "blood show std.sys.Clock std.sys.Clock.Fixed | head -25; cat main.blood" });
+    const sub1Out = "exit_code: 0\nworking_directory: /home/bh/dev/scratch\nstdout:\n1 | namespace std;\n2 | pub layer std.sys.Host = {}\nstderr:\n(empty)";
+    await evaluate(`toolFixture.record('114','115',${JSON.stringify({ kind: "ToolCall", phase: "Completed", name: "exec", timestamp: "2026-10-07T08:00:23Z", message: null,
+      command: null, workingDirectory: null, exitCode: null, error: null,
+      arguments: { text: execArgsJson, length: execArgsJson.length, more: false },
+      output: { text: execResultText, length: execResultText.length, more: false }, diff: null, readFiles: [], modifiedFiles: [] })})`);
+    await evaluate(`toolFixture.record('112','113',${JSON.stringify({ kind: "ToolCall", phase: "Completed", name: "shell_command", timestamp: "2026-10-07T08:00:22.629Z", message: null,
+      command: "blood show std.sys.Host | head -25", workingDirectory: "/home/bh/dev/scratch", exitCode: 0, error: null,
+      arguments: { text: sub1Args, length: sub1Args.length, more: false },
+      output: { text: sub1Out, length: sub1Out.length, more: false }, diff: null, readFiles: [], modifiedFiles: [] })})`);
+    await show(
+      { ...call, name: "exec", activityId: "exec-1", offset: "110", phase: "Started", timestamp: "2026-10-07T08:00:22Z",
+        tool: tool({ primary: `code: ${compactCode}`, fields: [{ path: "arguments", text: execArgsJson, truncated: false }] }) },
+      { ...call, name: "shell_command", activityId: "exec-1/1", parentActivityId: "exec-1", offset: "111", phase: "Started", timestamp: "2026-10-07T08:00:22.000Z",
+        tool: tool({ primary: "blood show std.sys.Host | head -25", isCommand: true, fields: [{ path: "arguments", text: sub1Args, truncated: false }] }) },
+      { ...call, name: "shell_command", activityId: "exec-1/1", parentActivityId: "exec-1", offset: "112", phase: "Completed", timestamp: "2026-10-07T08:00:22.629Z",
+        tool: tool({ primary: "blood show std.sys.Host | head -25", isCommand: true, fields: [{ path: "arguments", text: sub1Args, truncated: false }] }) },
+      { offset: "113", eventType: "contentCompleted", kind: "ToolOutput", contentId: "exec-1/1:output", parentActivityId: "exec-1/1", text: sub1Out,
+        tool: tool({ output: "1 | namespace std;", outputLines: 2, outputBytes: 49, exitCode: 0 }) },
+      { ...call, name: "shell_command", activityId: "exec-1/2", parentActivityId: "exec-1", offset: "116", phase: "Started", timestamp: "2026-10-07T08:00:22.630Z",
+        tool: tool({ primary: "blood show std.sys.Clock std.sys.Clock.Fixed | head -25; cat main.blood", isCommand: true, fields: [{ path: "arguments", text: sub2Args, truncated: false }] }) },
+      { ...call, name: "shell_command", activityId: "exec-1/2", parentActivityId: "exec-1", offset: "117", phase: "Completed", timestamp: "2026-10-07T08:00:22.921Z",
+        tool: tool({ primary: "blood show std.sys.Clock std.sys.Clock.Fixed | head -25; cat main.blood", isCommand: true, fields: [{ path: "arguments", text: sub2Args, truncated: false }] }) },
+      { ...call, name: "exec", activityId: "exec-1", offset: "114", phase: "Completed", timestamp: "2026-10-07T08:00:23Z",
+        tool: tool({ primary: `code: ${compactCode}`, fields: [{ path: "arguments", text: execArgsJson, truncated: false }] }) },
+      { offset: "115", eventType: "contentCompleted", kind: "ToolOutput", contentId: "exec-1:output", parentActivityId: "exec-1", text: execResultText,
+        tool: tool({ output: "Script completed · 922 ms · 2 calls", outputLines: 5, outputBytes: execResultText.length }) },
+    );
+    assert.equal(await wait(`${dialog}?.dataset.toolFamily==='script'`), true);
+    assert.equal(await evaluate(`[...${dialog}.querySelectorAll('.tool-tabs > .bp6-tab-list [role=tab]')].map(tab=>tab.textContent).join('|')`), "Console|Script|Details");
+    // Console tab: each nested call shows its command summary, and expands to inspect command + decoded stdout.
+    assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll('.script-call-summary')].map(e=>e.textContent)`),
+      ["blood show std.sys.Host | head -25", "blood show std.sys.Clock std.sys.Clock.Fixed | head -25; cat main.blood"]);
+    await evaluate(`${dialog}.querySelector('.script-call-toggle').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.script-call-detail .script-value-text')?.textContent.includes('2 | pub layer std.sys.Host = {}')`), true,
+      "Expanding a nested script call loads and decodes its stdout with real newlines.");
+    assert.equal(await evaluate(`${dialog}.querySelector('.script-call-detail .tool-command-text').textContent`), "blood show std.sys.Host | head -25");
+    // Formatted Result view decodes multiline stdout strings into real newlines, and Raw toggle restores exact JSON.
+    assert.equal(await evaluate(`${dialog}.querySelector('.script-result-viewer').dataset.mode`), "formatted");
+    assert.equal(await evaluate(`${dialog}.querySelectorAll('.script-result-card').length`), 2);
+    const decodedStdout = await evaluate<string>(`${dialog}.querySelector('.script-result-structured .script-value-text').textContent`);
+    assert.equal(decodedStdout, "1 | namespace std;\n2 | pub layer std.sys.Host = {}");
+    await evaluate(`[...${dialog}.querySelectorAll('.script-result-viewer .script-view-toggle button')].find(b=>b.textContent==='Raw').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.script-result-raw')?.textContent.includes('"workingDirectory": "/home/bh/dev/scratch"')`), true);
+    // Script tab: compact single-line JS is auto-formatted across multiple numbered lines, with Original toggle back to 1 line.
+    await evaluate(`[...${dialog}.querySelectorAll('.tool-tabs > .bp6-tab-list [role=tab]')].find(tab=>tab.textContent==='Script').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.tool-script-source')?.dataset.format==='formatted'`), true);
+    assert.ok(await evaluate<number>(`${dialog}.querySelectorAll('.tool-script-source .tool-code-line').length`) >= 6, "Compact script pretty-printed across multiple lines.");
+    await evaluate(`[...${dialog}.querySelectorAll('.tool-script-source .script-view-toggle button')].find(b=>b.textContent==='Original').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.tool-script-source')?.dataset.format==='original'`), true);
+    assert.equal(await evaluate(`${dialog}.querySelectorAll('.tool-script-source .tool-code-line').length`), 1, "Original toggle restores exact 1-line source.");
+    // Details tab: clearly explains tool execution duration vs model thinking, and mentions script execution time.
+    await evaluate(`[...${dialog}.querySelectorAll('.tool-tabs > .bp6-tab-list [role=tab]')].find(tab=>tab.textContent==='Details').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.tool-duration-detail')`), true);
+    assert.match(await evaluate<string>(`${dialog}.querySelector('.tool-duration-detail').textContent`), /1\.0 s.*922 ms script.*excludes model thinking/u);
+    await evaluate(`${dialog}.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+    assert.equal(await wait(`!document.querySelector('dialog.tool-call-dialog')`), true);
 
     // A call that failed with a message says it once, above its arguments.
     await show({ ...call, name: "read_file", offset: "80", phase: "Failed", text: "File 'missing.txt' was not found.", tool: tool({ primary: "missing.txt",

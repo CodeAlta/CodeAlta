@@ -202,3 +202,31 @@ test("a run that ended offers a rerun with its recorded results, and a rerun fro
     "no step was recorded: no rerun from a step");
   assert.equal(scriptRunOffers({ runId: "", status: "completed", steps, sessions: [] }).rerun, false, "a run without its id offers nothing");
 });
+
+test("nested calls of a script carry their target summaries, offsets, exit codes, and outputs", () => {
+  const tool = (values: object) => ({ primary: null, isCommand: false, output: null, outputLines: 0, outputBytes: null, fields: [], added: null, removed: null, exitCode: null, app: null, sandbox: null, ...values });
+  const entries: HistoryEntry[] = [
+    entry("10", { activityId: "exec-1", name: "exec", phase: "Started", details: execDetails }),
+    entry("11", { activityId: "exec-1/1", parentActivityId: "exec-1", name: "shell_command", phase: "Started", timestamp: "2026-10-26T00:00:01.000Z",
+      tool: tool({ primary: "blood show std.sys.Host | head -25", isCommand: true, fields: [{ path: "arguments", text: '{"command":"blood show std.sys.Host | head -25","workdir":"/repo"}', truncated: false }] }) }),
+    entry("12", { activityId: "exec-1/1", parentActivityId: "exec-1", name: "shell_command", phase: "Completed", timestamp: "2026-10-26T00:00:01.629Z",
+      tool: tool({ primary: "blood show std.sys.Host | head -25", isCommand: true, fields: [{ path: "arguments", text: '{"command":"blood show std.sys.Host | head -25","workdir":"/repo"}', truncated: false }] }) }),
+    entry("13", { eventType: "contentCompleted", kind: "ToolOutput", activityId: null, parentActivityId: "exec-1/1", contentId: "exec-1/1:output",
+      text: "exit_code: 0\nworking_directory: /repo\nstdout:\n1 | namespace std;\nstderr:\n(empty)", tool: tool({ output: "1 | namespace std;", outputLines: 1, outputBytes: 18, exitCode: 0 }) }),
+    entry("14", { activityId: "exec-1/2", parentActivityId: "exec-1", name: "read_file", phase: "Completed",
+      details: JSON.stringify({ arguments: { path: "src/main.blood" } }) }),
+    entry("15", { activityId: "exec-1", name: "exec", phase: "Completed", details: execDetails }),
+  ];
+
+  const [card] = buildTimelineItems(entries);
+  const calls = card.scriptCalls!;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].summary, "blood show std.sys.Host | head -25");
+  assert.equal(calls[0].isCommand, true);
+  assert.equal(calls[0].offset, "12");
+  assert.equal(calls[0].outputOffset, "13");
+  assert.equal(calls[0].exitCode, 0);
+  assert.match(calls[0].output ?? "", /namespace std;/);
+  assert.equal(calls[1].summary, "src/main.blood", "falls back to arguments.path when tool projection is absent");
+  assert.equal(calls[1].offset, "14");
+});

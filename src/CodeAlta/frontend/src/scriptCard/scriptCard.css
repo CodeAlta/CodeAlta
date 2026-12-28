@@ -1,21 +1,50 @@
 /* The calls the script of a call made (Code Mode's exec), under its tile: their counts, then a line per call shown. */
-.script-calls { display: grid; gap: 2px; min-width: 0; margin: 4px 0 0; padding: 0 0 0 10px; border-left: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.script-calls { display: grid; gap: 3px; min-width: 0; margin: 4px 0 0; padding: 0 0 0 10px; border-left: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.script-calls-expandable { padding-left: 0; border-left: 0; }
 .script-calls-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 11.5px; }
 .script-calls-running { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
 .script-calls-failed { color: var(--red); }
-.script-calls-list { display: grid; gap: 1px; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.script-calls-list li { --step-tone: var(--muted); display: grid; grid-template-columns: auto minmax(0, max-content) auto minmax(0, 1fr) auto; align-items: center; gap: 7px;
-  min-width: 0; padding: 1px 6px; color: var(--muted); font: 11.5px/18px var(--bp-typography-family-mono); }
-.script-calls-list li[data-state="completed"] { --step-tone: var(--green); }
-.script-calls-list li[data-state="failed"] { --step-tone: var(--red); }
-.script-calls-list li:is([data-state="running"], [data-state="pending"]) { --step-tone: var(--accent); }
-.script-calls-list strong { overflow: hidden; color: var(--step-tone); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.script-call-dot { width: 6px; height: 6px; margin-inline: 2px; border-radius: 50%; background: var(--step-tone); }
-.script-call-spinner { color: var(--step-tone); }
-.script-call-step { padding: 0 5px; border-radius: 3px; background: color-mix(in srgb, var(--muted) 12%, transparent); white-space: nowrap; }
-.script-call-error { min-width: 0; overflow: hidden; color: var(--red); text-overflow: ellipsis; white-space: nowrap; }
-.script-call-duration { white-space: nowrap; }
-.tool-panel .script-calls { margin: 0 0 12px; }
+.script-calls-toggle-all { padding: 0 4px; color: var(--accent); font-size: 11.5px; }
+.script-calls-list { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.script-calls-expandable .script-calls-list { gap: 4px; }
+.script-calls-list > li { --step-tone: var(--muted); display: flex; align-items: center; gap: 7px; min-width: 0; padding: 1px 6px;
+  color: var(--muted); font: 11.5px/18px var(--bp-typography-family-mono); }
+.script-calls-list > li.script-call-item { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
+.script-calls-list > li[data-state="completed"] { --step-tone: var(--green); }
+.script-calls-list > li[data-state="failed"] { --step-tone: var(--red); }
+.script-calls-list > li:is([data-state="running"], [data-state="pending"]) { --step-tone: var(--accent); }
+.script-calls-list strong { flex: none; max-width: 38%; overflow: hidden; color: var(--step-tone); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.script-call-dot { flex: none; width: 6px; height: 6px; margin-inline: 2px; border-radius: 50%; background: var(--step-tone); }
+.script-call-spinner { flex: none; color: var(--step-tone); }
+.script-call-step { flex: none; padding: 0 5px; border-radius: 3px; background: color-mix(in srgb, var(--muted) 12%, transparent); white-space: nowrap; }
+.script-call-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0; background: none; color: var(--text); opacity: .78; font: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.script-call-error { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--red); text-overflow: ellipsis; white-space: nowrap; }
+.script-call-duration { flex: none; margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.script-call-exit.bp6-tag { flex: none; min-height: 16px; padding: 0 5px; font-size: 10.5px; }
+.script-call-toggle { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 5px 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); font: 12px/18px var(--bp-typography-family-mono); text-align: start; cursor: pointer; transition: background-color 120ms ease-out; }
+.script-call-toggle:hover { background: color-mix(in srgb, var(--muted) 10%, transparent); }
+.script-call-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.script-call-chevron { flex: none; opacity: .7; transition: transform 140ms ease-out; }
+.script-call-item[data-expanded="true"] > .script-call-toggle .script-call-chevron { transform: rotate(90deg); }
+.script-call-item[data-expanded="true"] > .script-call-toggle { border-radius: 6px 6px 0 0; }
+.script-call-detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 10px 10px; border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px; background: var(--bg); color: var(--text); font-family: var(--bp-typography-family-sans, inherit); }
+.script-call-detail-loading { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.script-call-detail-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 11.5px; color: var(--muted); }
+.script-call-detail-dir { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; font-family: var(--code-font); }
+.script-call-detail-dir > bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.script-call-shell-output { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.script-call-code-output { display: flex; max-height: 300px; min-width: 0; }
+.script-call-code-output .tool-code-lines { border-top: 1px solid var(--line); border-radius: 6px; }
+.script-call-matches { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.script-call-match-file { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.script-call-match-path { color: var(--muted); font: 600 11.5px/1.4 var(--code-font); overflow-wrap: anywhere; }
+.script-call-diff { max-height: 280px; border-radius: 6px; }
+.tool-panel .script-calls { margin: 0 0 8px; }
+.script-console-result { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.script-console-notes { max-height: 220px; overflow: auto; }
 
 /* The run of a script without steps or sessions, under its tile: what it waits for, and its actions. A box for each session a
    workflow started outside its steps, which opens it. */

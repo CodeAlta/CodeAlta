@@ -3403,7 +3403,7 @@ dialog.tool-call-dialog[open] > .app-window > .app-window-body > .tool-tabs { fl
 .tool-tabs > .bp6-tab-list > .bp6-tab { font-size: 13px; line-height: 28px; }
 .tool-tabs > .bp6-tab-panel { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; margin-top: 10px; }
 .tool-panel { flex: 1 1 auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow: auto; }
-.tool-panel:is([data-view="shell"], [data-view="read"], [data-view="edit"]) { overflow: hidden; }
+.tool-panel:is([data-view="shell"], [data-view="read"], [data-view="edit"], [data-view="script-source"]) { overflow: hidden; }
 
 /* A command as it is typed, and the terminal that shows what it wrote. */
 .tool-command { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 7px 6px 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
@@ -3462,11 +3462,14 @@ dialog.tool-call-dialog .app-window-body :is(pre.tool-code, pre.tool-output) { m
 .tool-markdown > .markdown-content > :first-child { margin-top: 0; }
 .tool-markdown > .markdown-content > :last-child { margin-bottom: 0; }
 .tool-code > code { padding: 0; border: 0; background: transparent; font: inherit; }
-.tool-arguments, .tool-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; }
+.tool-arguments, .tool-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 18px; margin: 0; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, var(--panel-2) 45%, transparent); font-size: 12.5px; }
 .tool-arguments > div, .tool-facts > div { display: contents; }
-.tool-arguments dt, .tool-facts dt { color: var(--muted); }
+.tool-arguments dt, .tool-facts dt { padding: 5px 0; color: var(--muted); border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.tool-arguments dd, .tool-facts dd { margin: 0; padding: 5px 0; min-width: 0; border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tool-arguments > div:first-child > :is(dt, dd), .tool-facts > div:first-child > :is(dt, dd) { border-top: 0; }
 .tool-arguments dt, .tool-arguments dd, .tool-facts dd { font-family: var(--bp-typography-family-mono); font-size: 12px; }
-.tool-arguments dd, .tool-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.tool-duration-detail { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.tool-fact-note { color: var(--muted); font-family: var(--bp-typography-family-sans, inherit); font-size: 11.5px; }
 .tool-record + .tool-record { margin-top: 8px; }
 dialog.tool-call-dialog .app-window-body .tool-record > h4 { margin: 0 0 4px; color: var(--muted); font: 600 11.5px/1.4 var(--bp-typography-family-mono); }
 .tool-listing { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 3px 14px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12.5px; list-style: none; }

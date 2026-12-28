@@ -30,6 +30,12 @@ internal sealed class WorkflowsService
     private readonly Func<string, string, CancellationToken, Task<IReadOnlyList<AgentWorkflowEvent>>>? _records;
     private readonly string? _epoch;
 
+    /// <summary>
+    /// Reads the stored history of a session once for <see cref="RunDetailAsync"/> so both the workflow records and the
+    /// nested tool calls of the run are projected without reading the journal twice.
+    /// </summary>
+    internal Func<string, CancellationToken, Task<IReadOnlyList<AgentEvent>?>>? ReadHistory { get; init; }
+
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
     internal WorkflowsService()
     {
@@ -144,9 +150,19 @@ internal sealed class WorkflowsService
             .Select(ItemOf)]);
     }
 
+    /// <summary>Most nested calls of a run served in <see cref="RunDetailAsync"/>.</summary>
+    internal const int MaximumRunCalls = 200;
+
+    /// <summary>Longest text field (arguments, output, diff) per nested call in <see cref="RunDetailAsync"/>.</summary>
+    internal const int MaximumCallTextLength = 32 * 1024;
+
+    /// <summary>Total character budget for nested call payloads across a single <see cref="RunDetailAsync"/> response.</summary>
+    internal const int MaximumTotalCallCharacters = 512 * 1024;
+
     /// <summary>
     /// A run for its tab: the run, its records (the steps its script declares, its steps, the sessions it started), its
-    /// script, its result, and its graph as Mermaid. A run CodeAlta no longer knows is <c>not_found</c>.
+    /// script, its result, its graph as Mermaid, and the nested tool calls made by its <c>exec</c> call. A run CodeAlta
+    /// no longer knows is <c>not_found</c>.
     /// </summary>
     [NeoRpcMethod("runDetail")]
     public async Task<WorkflowRunDetailResponse> RunDetailAsync(WorkflowRunDetailRequest request, CancellationToken cancellationToken)
@@ -155,10 +171,127 @@ internal sealed class WorkflowsService
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, [], null, null, null);
         if (!RunId(request.RunId)) return new("invalid_request", null, [], null, null, null);
         if (await _runs!.ReadDetailAsync(request.RunId).ConfigureAwait(false) is not { } detail) return new("not_found", null, [], null, null, null);
-        IReadOnlyList<AgentWorkflowEvent> records = _records is null ? [] : await _records(detail.Info.SessionId, request.RunId, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<AgentWorkflowEvent> records;
+        IReadOnlyList<WorkflowCallItem> calls = [];
+        if (ReadHistory is not null)
+        {
+            var history = await ReadHistory(detail.Info.SessionId, cancellationToken).ConfigureAwait(false);
+            records = history is null ? [] : [.. history.OfType<AgentWorkflowEvent>().Where(record => record.WorkflowRunId == request.RunId)];
+            calls = history is null ? [] : ProjectCalls(history, detail.Info.CallId);
+        }
+        else
+        {
+            records = _records is null ? [] : await _records(detail.Info.SessionId, request.RunId, cancellationToken).ConfigureAwait(false);
+        }
+
         return new("ok", ItemOf(detail.Info), [.. records.Select(static record => new WorkflowRecordItem(record.Kind.ToString(), record.ChildSessionId ?? record.StepId,
                 record.Status, record.Markdown ?? record.Title ?? record.Message, (record.Markdown is null ? record : record with { Markdown = null }).ToJson(), record.Timestamp))],
-            detail.Source, detail.Result, CodeModeRunGraph.ToMermaid(CodeModeRunGraph.Read(records)));
+            detail.Source, detail.Result, CodeModeRunGraph.ToMermaid(CodeModeRunGraph.Read(records)), calls.Count > 0 ? calls : null);
+    }
+
+    /// <summary>Projects the nested tool calls made under an <c>exec</c> call from the stored history of its session.</summary>
+    internal static IReadOnlyList<WorkflowCallItem> ProjectCalls(IReadOnlyList<AgentEvent> history, string? callId)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+        if (string.IsNullOrWhiteSpace(callId)) return [];
+        var order = new List<string>();
+        var calls = new Dictionary<string, (AgentActivityEvent First, AgentActivityEvent Last)>(StringComparer.Ordinal);
+        foreach (var @event in history)
+        {
+            if (@event is not AgentActivityEvent activity || string.IsNullOrEmpty(activity.ActivityId)
+                || !string.Equals(activity.ParentActivityId, callId, StringComparison.Ordinal)
+                || string.Equals(activity.ActivityId, callId, StringComparison.Ordinal))
+                continue;
+            if (!calls.TryGetValue(activity.ActivityId, out var existing))
+            {
+                order.Add(activity.ActivityId);
+                calls[activity.ActivityId] = (activity, activity);
+            }
+            else if (!IsTerminal(existing.Last.Phase) || IsTerminal(activity.Phase))
+            {
+                calls[activity.ActivityId] = (existing.First, activity);
+            }
+        }
+
+        if (order.Count == 0) return [];
+        var outputs = new Dictionary<string, AgentContentCompletedEvent>(StringComparer.Ordinal);
+        foreach (var @event in history)
+        {
+            if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.ToolOutput or AgentContentKind.CommandOutput or AgentContentKind.FileChangeOutput } completed
+                && completed.ParentActivityId is { Length: > 0 } parent && calls.ContainsKey(parent))
+            {
+                outputs[parent] = completed;
+            }
+        }
+
+        var result = new List<WorkflowCallItem>(Math.Min(order.Count, MaximumRunCalls));
+        var remainingBudget = MaximumTotalCallCharacters;
+        foreach (var activityId in order)
+        {
+            if (result.Count >= MaximumRunCalls) break;
+            var (first, last) = calls[activityId];
+            outputs.TryGetValue(activityId, out var output);
+            var parts = AgentToolCallProjection.Project(last, output);
+            var firstParts = ReferenceEquals(first, last) ? parts : AgentToolCallProjection.Project(first, null);
+            var command = parts.Command ?? firstParts.Command;
+            var summary = AgentToolCallProjection.Subject(last) ?? AgentToolCallProjection.Subject(first);
+            var stepId = AgentToolCallProjection.Text(last.Details, "script", "stepId") ?? AgentToolCallProjection.Text(first.Details, "script", "stepId");
+            var exitCode = parts.ExitCode ?? ShellCommandResult.Parse(output?.Content)?.ExitCode;
+            var name = parts.Name ?? firstParts.Name ?? last.Kind.ToString();
+            var error = last.Phase == AgentActivityPhase.Failed ? parts.Error ?? last.Message : null;
+            var budgetedCommand = TakeBudget(command, MaximumCallTextLength, ref remainingBudget);
+            var budgetedArgs = TakeBudget(parts.Arguments ?? firstParts.Arguments, MaximumCallTextLength, ref remainingBudget);
+            var budgetedOutput = TakeBudget(parts.Output, MaximumCallTextLength, ref remainingBudget);
+            var budgetedDiff = TakeBudget(parts.Diff, MaximumCallTextLength, ref remainingBudget);
+            result.Add(new WorkflowCallItem(
+                activityId,
+                name,
+                last.Phase.ToString().ToLowerInvariant(),
+                stepId,
+                BoundText(SingleLine(summary), 256),
+                (AgentToolCallProjection.CommandLine(last) ?? AgentToolCallProjection.CommandLine(first)) is not null,
+                budgetedCommand,
+                parts.WorkingDirectory ?? firstParts.WorkingDirectory,
+                exitCode,
+                BoundText(error, 1024),
+                budgetedArgs,
+                budgetedOutput,
+                budgetedDiff,
+                IsTerminal(first.Phase) ? null : first.Timestamp,
+                IsTerminal(last.Phase) ? last.Timestamp : null));
+        }
+
+        return result;
+
+        static string? TakeBudget(string? value, int perFieldLimit, ref int remaining)
+        {
+            if (string.IsNullOrEmpty(value) || remaining <= 0) return null;
+            var limit = Math.Min(perFieldLimit, remaining);
+            var bounded = BoundText(value, limit);
+            remaining -= bounded?.Length ?? 0;
+            return bounded;
+        }
+
+        static bool IsTerminal(AgentActivityPhase phase)
+            => phase is AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled;
+
+        static string? SingleLine(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            foreach (var line in value.AsSpan().EnumerateLines())
+            {
+                var trimmed = line.Trim();
+                if (!trimmed.IsEmpty) return trimmed.ToString();
+            }
+            return null;
+        }
+
+        static string? BoundText(string? value, int limit)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length <= limit) return value;
+            var length = char.IsHighSurrogate(value[limit - 1]) ? limit - 1 : limit;
+            return value[..length] + "…";
+        }
     }
 
     private static WorkflowRunItem ItemOf(CodeModeRunInfo run)
@@ -315,7 +448,14 @@ internal sealed record WorkflowRunDetailRequest(string? ExpectedEpoch, string Ru
 /// <param name="Source">Its script, or null when it is not kept.</param>
 /// <param name="Result">What its session was given once it ended, or null.</param>
 /// <param name="Mermaid">Its graph as a Mermaid flowchart, as <c>alta workflow show --format mermaid</c> writes it.</param>
-internal sealed record WorkflowRunDetailResponse(string Status, WorkflowRunItem? Run, IReadOnlyList<WorkflowRecordItem> Records, string? Source, string? Result, string? Mermaid);
+/// <param name="Calls">The nested tool calls made by the run's <c>exec</c> call, when its session history has them.</param>
+internal sealed record WorkflowRunDetailResponse(string Status, WorkflowRunItem? Run, IReadOnlyList<WorkflowRecordItem> Records, string? Source, string? Result, string? Mermaid,
+    IReadOnlyList<WorkflowCallItem>? Calls = null);
+
+/// <summary>A nested tool call made by a script run, projected from the session history for inspection in the run tab.</summary>
+internal sealed record WorkflowCallItem(string ActivityId, string Name, string Phase, string? StepId, string? Summary, bool IsCommand,
+    string? Command, string? WorkingDirectory, int? ExitCode, string? Error, string? Arguments, string? Output, string? Diff,
+    DateTimeOffset? StartedAt, DateTimeOffset? EndedAt);
 
 /// <summary>A record of a run, as a row of the history of its session gives it to its card.</summary>
 /// <param name="Kind">What happened: <c>StepsDeclared</c>, <c>StepStarted</c>, <c>SessionEnded</c>...</param>

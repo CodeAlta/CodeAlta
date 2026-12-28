@@ -2,7 +2,6 @@ import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Tab, Tabs, Tag } from "@blueprintjs/core";
 import { AppIcon } from "./AppIcon";
 import { DiffRows } from "./changes/DiffPreview";
-import { highlightCode } from "./codeHighlight";
 import { fileAppearance } from "./fileAppearance";
 import { MarkdownContent } from "./MarkdownContent";
 import { useShellLanguage } from "./shellLanguage";
@@ -10,29 +9,15 @@ import { timelineTime } from "./sessionTime";
 import { friendly, type TimelineItem } from "./timeline";
 import { useTimelineImage } from "./TimelineImageStrip";
 import type { TimelineImage, TimelineImageSource } from "./timelineImages";
-import { altaEnvelope, argumentEntries, changedFiles, formatDuration, highlightDiffRows, highlightLanguage, highlightLines, matchRanges, outputShape,
+import { altaEnvelope, argumentEntries, changedFiles, formatDuration, highlightDiffRows, highlightLanguage, matchRanges, outputShape,
   parseDirectoryListing, parseNumberedLines, parseSearchMatches, parseShellResult, type ChangedFile, type DirectoryEntry, type SearchFile,
   type ShellResult, type ToolArguments, type ToolCall } from "./toolCall";
 import { SandboxNoteLine } from "./sandbox/SandboxNoteLine";
 import type { ToolOutputState } from "./toolOutput";
 import { ToolTerminal } from "./ToolTerminal";
-import { CommandBlock, CopyButton, shellLanguage } from "./ToolCallChrome";
+import { CodeBlock, CodeLines, CommandBlock, CopyButton, shellLanguage } from "./ToolCallChrome";
 
-/** A text in the colors of its language, when it has one the page knows. */
-export function CodeBlock({ text, language }: { text: string; language?: string | null }) {
-  const html = useMemo(() => language ? highlightCode(text, language) : null, [text, language]);
-  return <pre className="tool-code" tabIndex={0}>{html !== null ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>;
-}
-
-/** Lines of a file with their numbers, in the colors of the language of the file. */
-export function CodeLines({ lines, start, language }: { lines: readonly string[]; start: number; language: string }) {
-  const html = useMemo(() => highlightLines(lines, language), [lines, language]);
-  return <div className="tool-code-lines" role="group" tabIndex={0} style={{ "--tool-line-digits": String(start + lines.length - 1).length } as CSSProperties}>
-    {lines.map((line, index) => <div key={index} className="tool-code-line"><span className="tool-code-number">{start + index}</span>
-      {html ? <span className="tool-code-text" dangerouslySetInnerHTML={{ __html: html[index] || " " }} /> : <span className="tool-code-text">{line || " "}</span>}
-    </div>)}
-  </div>;
-}
+export { CodeBlock, CodeLines };
 
 // A part of the details under its label. `name` marks a label that is the name of an argument, written as it is.
 function Section({ label, name, action, children }: { label: string; name?: boolean; action?: ReactNode; children: ReactNode }) {
@@ -221,7 +206,7 @@ export function GenericView({ call, args, images }: { call: ToolCall; args: Tool
 }
 
 /** What the records of a call hold, as they are: its identity, its arguments as JSON and the text of its result. */
-export function DetailsView({ item, call, duration }: { item: TimelineItem; call: ToolCall; duration: number | null }) {
+export function DetailsView({ item, call, duration, scriptDuration = null }: { item: TimelineItem; call: ToolCall; duration: number | null; scriptDuration?: string | null }) {
   const { t, locale } = useShellLanguage();
   const identity = item.toolCall;
   const given = useMemo(() => {
@@ -230,16 +215,23 @@ export function DetailsView({ item, call, duration }: { item: TimelineItem; call
     try { return { text: JSON.stringify(JSON.parse(call.arguments.text), null, 2), language: "json" }; }
     catch { return { text: call.arguments.text, language: null }; }
   }, [call.arguments]);
-  const facts: [string, string | null | undefined][] = [
-    [t("Tool"), call.name], [t("Kind"), friendly(call.kind)], [t("Provider"), identity?.providerId], [t("Run"), identity?.runId],
-    [t("Call"), identity?.activityId],
-    [t("Started"), identity?.startedAt ? timelineTime(identity.startedAt, locale).label : null],
-    [t("Ended"), identity?.endedAt ? timelineTime(identity.endedAt, locale).label : null],
-    [t("Duration"), duration === null ? null : formatDuration(duration)],
-    [t("Working directory"), call.workingDirectory],
+  const durationNote = duration === null ? null
+    : scriptDuration ? t("({script} script · tool execution only, excludes model thinking)", { script: scriptDuration })
+    : t("(tool execution only · excludes model thinking)");
+  const facts: [string, ReactNode | null | undefined, string | undefined][] = [
+    [t("Tool"), call.name, undefined],
+    [t("Kind"), friendly(call.kind), undefined],
+    [t("Provider"), identity?.providerId, undefined],
+    [t("Run"), identity?.runId, undefined],
+    [t("Call"), identity?.activityId, undefined],
+    [t("Started"), identity?.startedAt ? timelineTime(identity.startedAt, locale).label : null, identity?.startedAt ? timelineTime(identity.startedAt, locale).title : undefined],
+    [t("Ended"), identity?.endedAt ? timelineTime(identity.endedAt, locale).label : null, identity?.endedAt ? timelineTime(identity.endedAt, locale).title : undefined],
+    [t("Duration"), duration === null ? null : <span className="tool-duration-detail"><span>{formatDuration(duration)}</span>
+      {durationNote && <span className="tool-fact-note">{durationNote}</span>}</span>, t("Tool execution time (excludes model thinking)")],
+    [t("Working directory"), call.workingDirectory, undefined],
   ];
   return <div className="tool-details">
-    <dl className="tool-facts">{facts.filter(([, value]) => value).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+    <dl className="tool-facts">{facts.filter(([, value]) => value).map(([name, value, tip]) => <div key={name} title={tip}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
     {given && <Section label={t("Arguments")} action={<CopyButton text={given.text} label={t("Copy")} />}><CodeBlock text={given.text} language={given.language} /></Section>}
     {call.output && <Section label={t("Result")} action={<CopyButton text={call.output.text} label={t("Copy output")} />}>
       <pre className="tool-output" tabIndex={0}>{call.output.text}</pre></Section>}

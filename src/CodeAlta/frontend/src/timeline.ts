@@ -155,9 +155,24 @@ export type ScriptSession = Readonly<{ sessionId: string; title: string | null; 
   inputTokens: number | null; outputTokens: number | null; message: string | null; startedAt?: string | null; endedAt?: string | null;
   providerKey?: string | null; modelId?: string | null }>;
 
-/** A call that the script of a tool call made: a line of the card of that call. */
+/** A call that the script of a tool call made: a line of the card of that call, inspectable in the console and run tab. */
 export type ScriptCall = Readonly<{ key: string; activityId: string; name: string; phase: string | null; startedAt: string | null; endedAt: string | null;
-  stepId: string | null; error: string | null }>;
+  stepId: string | null; error: string | null;
+  /** Concise human-readable target/argument preview (command, path, query, pattern, etc.). */
+  summary?: string | null;
+  isCommand?: boolean;
+  /** Journal offsets for reading the full persisted call record on demand. */
+  offset?: string | null;
+  outputOffset?: string | null;
+  /** Call details available immediately from the history row or run detail response. */
+  command?: string | null;
+  workingDirectory?: string | null;
+  exitCode?: number | null;
+  arguments?: string | null;
+  argumentsPartial?: boolean;
+  output?: string | null;
+  outputPartial?: boolean;
+  diff?: string | null }>;
 
 /**
  * The identity of a tool call and where its records are. `offset` is the journal offset of its newest
@@ -255,16 +270,19 @@ export function buildTimelineItems(entries: HistoryResponse["entries"]): Timelin
     // A record that ended the call is not replaced by a late report of its start.
     else if (!isTerminalPhase(call.last.phase) || isTerminalPhase(entry.phase)) call.last = entry;
   }
+  const outputs = new Map<string, HistoryEntry>();
+  const nestedOutputs = new Map<string, HistoryEntry>();
+  for (const entry of entries) {
+    if (entry.eventType === "contentCompleted" && isToolOutput(entry.kind) && entry.parentActivityId) {
+      if (entry.tool) outputs.set(parentActivityKey(entry), entry);
+      nestedOutputs.set(parentActivityKey(entry), entry);
+    }
+  }
   // The calls a script made are lines of the card of the call that ran it, not rows of their own.
-  const children = scriptChildren(calls);
+  const children = scriptChildren(calls, nestedOutputs);
   const runRecords = scriptRunRecords(entries);
   const resultRuns = scriptRunsById(entries);
   const deltas = new Map<string, TimelineItem>();
-  const outputs = new Map<string, HistoryEntry>();
-  for (const entry of entries) {
-    if (entry.eventType === "contentCompleted" && isToolOutput(entry.kind) && entry.parentActivityId && entry.tool)
-      outputs.set(parentActivityKey(entry), entry);
-  }
   // A wait in a queue shows its latest record, until a record says it ended.
   const waits = new Map<string, HistoryEntry>();
   for (const entry of entries) {
@@ -507,7 +525,7 @@ export function scriptRunOf(records: ReadonlyArray<ScriptRunRecord>, runId?: str
 // The calls of scripts, and the call each belongs to. A call names the call that ran its script as its parent; a call
 // made after the run of its parent ended (the script went on in the background) has no run, so the parent is found by
 // its session, its provider and its identifier.
-function scriptChildren(calls: ReadonlyMap<string, { first: HistoryEntry; last: HistoryEntry }>) {
+function scriptChildren(calls: ReadonlyMap<string, { first: HistoryEntry; last: HistoryEntry }>, outputs?: ReadonlyMap<string, HistoryEntry>) {
   const owners = new Map<string, string>();
   for (const [key, call] of calls) owners.set(JSON.stringify([call.first.sessionId, call.first.providerId, call.first.activityId]), key);
   const nested = new Set<HistoryEntry>();
@@ -520,22 +538,98 @@ function scriptChildren(calls: ReadonlyMap<string, { first: HistoryEntry; last: 
     nested.add(call.first);
     let list = of.get(owner);
     if (!list) of.set(owner, list = []);
-    list.push(scriptCall(call.first, call.last));
+    const output = outputs?.get(activityKey(call.last)) ?? outputs?.get(activityKey(call.first));
+    list.push(scriptCall(call.first, call.last, output));
   }
   return { nested, of };
 }
 
-const scriptCalls = new WeakMap<HistoryEntry, { first: HistoryEntry; call: ScriptCall }>();
-function scriptCall(first: HistoryEntry, last: HistoryEntry): ScriptCall {
+const scriptCalls = new WeakMap<HistoryEntry, { first: HistoryEntry; output: HistoryEntry | undefined; call: ScriptCall }>();
+function scriptCall(first: HistoryEntry, last: HistoryEntry, output?: HistoryEntry): ScriptCall {
   const known = scriptCalls.get(last);
-  if (known && known.first === first) return known.call;
-  const details = parseDetails(last.details) ?? parseDetails(first.details);
+  if (known && known.first === first && known.output === output) return known.call;
+  const lastDetails = parseDetails(last.details);
+  const firstDetails = last === first ? lastDetails : parseDetails(first.details);
+  const details = lastDetails ?? firstDetails;
   const phase = last.phase?.toLowerCase() ?? null;
-  const call: ScriptCall = { key: last.offset, activityId: last.activityId!, name: last.name?.trim() || friendly(last.kind || "Tool"), phase,
-    startedAt: isTerminalPhase(first.phase) ? null : first.timestamp, endedAt: isTerminalPhase(last.phase) ? last.timestamp : null,
-    stepId: stringAt(details, "script", "stepId"), error: phase === "failed" ? last.text?.trim() || null : null };
-  scriptCalls.set(last, { first, call });
+  const fieldOf = (entry: HistoryEntry, ...paths: string[]) => {
+    for (const path of paths) {
+      const found = entry.tool?.fields?.find(candidate => candidate.path === path);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const argsField = fieldOf(last, "arguments", "input") ?? fieldOf(first, "arguments", "input");
+  const argsText = argsField?.text ?? rawJsonAt(lastDetails, "arguments") ?? rawJsonAt(firstDetails, "arguments")
+    ?? rawJsonAt(lastDetails, "input") ?? rawJsonAt(firstDetails, "input");
+  const outputField = fieldOf(last, "content", "aggregatedOutput", "result.content", "output.body", "result.detailedContent", "output", "result");
+  const diffField = fieldOf(last, "diff");
+  const presentation = toolPresentation(last, lastDetails);
+  const firstPresentation = last === first ? presentation : toolPresentation(first, firstDetails);
+  const summary = last.tool?.primary ?? first.tool?.primary ?? presentation.primary ?? firstPresentation.primary ?? argumentsPreview(argsText);
+  const parsedArgs = parseDetails(argsText);
+  const explicitCommand = fieldOf(last, "command")?.text ?? fieldOf(first, "command")?.text
+    ?? stringAt(lastDetails, "command") ?? stringAt(lastDetails, "arguments", "command")
+    ?? stringAt(firstDetails, "command") ?? stringAt(firstDetails, "arguments", "command")
+    ?? stringAt(parsedArgs, "command");
+  const isCommand = last.tool?.isCommand ?? first.tool?.isCommand ?? (explicitCommand !== null);
+  const command = explicitCommand ?? ((last.tool?.isCommand || first.tool?.isCommand) ? summary : null);
+  const workingDirectory = stringAt(lastDetails, "cwd") ?? stringAt(lastDetails, "arguments", "workdir") ?? stringAt(lastDetails, "arguments", "cwd")
+    ?? stringAt(firstDetails, "cwd") ?? stringAt(firstDetails, "arguments", "workdir") ?? stringAt(firstDetails, "arguments", "cwd")
+    ?? stringAt(parsedArgs, "workdir") ?? stringAt(parsedArgs, "cwd");
+  const outputText = output?.text ?? outputField?.text ?? null;
+  const outputPartial = output ? (output.textTruncated || output.bodyOmitted) : (outputField?.truncated ?? false);
+  const call: ScriptCall = {
+    key: last.offset,
+    activityId: last.activityId!,
+    name: last.name?.trim() || friendly(last.kind || "Tool"),
+    phase,
+    startedAt: isTerminalPhase(first.phase) ? null : first.timestamp,
+    endedAt: isTerminalPhase(last.phase) ? last.timestamp : null,
+    stepId: stringAt(lastDetails, "script", "stepId") ?? stringAt(firstDetails, "script", "stepId"),
+    error: phase === "failed" ? last.text?.trim() || null : null,
+    summary: summary ?? null,
+    isCommand,
+    offset: /^\d+$/.test(last.offset) ? last.offset : null,
+    outputOffset: output?.offset && /^\d+$/.test(output.offset) ? output.offset : null,
+    command: command ?? null,
+    workingDirectory: workingDirectory ?? null,
+    exitCode: output?.tool?.exitCode ?? last.tool?.exitCode ?? null,
+    arguments: argsText ?? null,
+    argumentsPartial: argsField?.truncated ?? false,
+    output: outputText,
+    outputPartial,
+    diff: diffField?.text ?? null,
+  };
+  scriptCalls.set(last, { first, output, call });
   return call;
+}
+
+function rawJsonAt(root: JsonObject | null, property: string): string | null {
+  if (!root || !(property in root)) return null;
+  const value = root[property];
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return value || null;
+  try { return JSON.stringify(value); } catch { return null; }
+}
+
+function argumentsPreview(argsText: string | null | undefined): string | null {
+  if (!argsText) return null;
+  try {
+    const parsed: unknown = JSON.parse(argsText);
+    if (!isObject(parsed)) return null;
+    for (const key of ["command", "query", "pattern", "path", "url", "prompt"]) {
+      const value = parsed[key];
+      if (typeof value === "string" && value.trim()) return firstUsefulLine(value);
+    }
+    const parts: string[] = [];
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string" && value.trim()) parts.push(`${key}: ${value.trim().slice(0, 64)}`);
+      else if (typeof value === "number" || typeof value === "boolean") parts.push(`${key}: ${String(value)}`);
+      if (parts.join(", ").length > 120) break;
+    }
+    return parts.length > 0 ? parts.join(", ") : null;
+  } catch { return null; }
 }
 
 function sameScriptCalls(a: ReadonlyArray<ScriptCall> | undefined, b: ReadonlyArray<ScriptCall> | undefined): boolean {

@@ -6,14 +6,16 @@ import { AppIcon } from "../AppIcon";
 import { Chart, type ChartDatum } from "../charts";
 import { SessionLinksContext } from "../SessionReference";
 import { useShellLanguage } from "../shellLanguage";
-import { scriptRunOf, type ScriptRun } from "../timeline";
+import { scriptRunOf, type ScriptCall, type ScriptRun } from "../timeline";
 import { formatDuration } from "../toolCall";
+import { ScriptCalls } from "../scriptCard/ScriptCalls";
 import { graphStateLabel } from "./flowActions";
 import { graphState, timelineBars, timelineOption, timelineStates, type GraphState } from "./runGraph";
 import { MarkdownContent, MarkdownLinkScopeContext, MarkdownLinksContext } from "../MarkdownContent";
-import { parseScriptResult, plainResult } from "./scriptResult";
+import { parseScriptResult } from "./scriptResult";
 import { PresentedParts } from "./PresentedParts";
 import { ScriptResultFacts } from "./ScriptResultFacts";
+import { ScriptResultView } from "./ScriptResultView";
 import { ScriptSource } from "./ScriptSource";
 import { RunTabGraph } from "./WorkflowBlock";
 import { runDuration, runStateLabel, runTone } from "./workflows";
@@ -68,12 +70,13 @@ function RunResult({ text, sessionId, forUser }: { text: string; sessionId: stri
   const opener = useContext(MarkdownLinksContext);
   const parsed = useMemo(() => parseScriptResult(text), [text]);
   const scope = useMemo(() => ({ sessionId }), [sessionId]);
-  if (!parsed) return <pre className="workflow-run-text">{text}</pre>;
+  const open = opener ? (address: string) => opener(address, scope) : null;
+  if (!parsed) return <ScriptResultView result={text} forUser={forUser} onOpenLink={open} showCopy />;
   return <MarkdownLinkScopeContext.Provider value={scope}>
-    <ScriptResultFacts result={parsed} onOpenLink={opener && (address => opener(address, scope))} />
-    {forUser ? <div className="workflow-run-result"><MarkdownContent source={parsed.result ?? parsed.notes} timelineCodeBlocks /></div>
-      : parsed.result !== null ? <pre className="workflow-run-result workflow-run-value">{plainResult(parsed.result)}</pre>
-      : parsed.notes && <div className="workflow-run-result"><MarkdownContent source={parsed.notes} timelineCodeBlocks /></div>}
+    <ScriptResultFacts result={parsed} onOpenLink={open} />
+    {parsed.result !== null
+      ? <ScriptResultView result={parsed.result} forUser={forUser} onOpenLink={open} showCopy />
+      : parsed.notes && <div className="workflow-run-result"><MarkdownContent source={parsed.notes} timelineCodeBlocks onOpenLink={open} /></div>}
   </MarkdownLinkScopeContext.Provider>;
 }
 
@@ -130,6 +133,24 @@ export function RunTab({ api, epoch, runId, visible, onActivate, onGone, write =
   }, [visible, running]);
 
   const run = useMemo(() => detail ? scriptRunOf(detail.records.map(record => ({ ...record, timestamp: record.timestamp })), runId) : null, [detail, runId]);
+  const scriptCalls = useMemo<ScriptCall[]>(() => (detail?.calls ?? []).map(call => ({
+    key: call.activityId,
+    activityId: call.activityId,
+    name: call.name,
+    phase: call.phase,
+    startedAt: call.startedAt ?? null,
+    endedAt: call.endedAt ?? null,
+    stepId: call.stepId ?? null,
+    error: call.error ?? null,
+    summary: call.summary ?? null,
+    isCommand: call.isCommand,
+    command: call.command ?? null,
+    workingDirectory: call.workingDirectory ?? null,
+    exitCode: call.exitCode ?? null,
+    arguments: call.arguments ?? null,
+    output: call.output ?? null,
+    diff: call.diff ?? null,
+  })), [detail?.calls]);
   const bars = useMemo(() => run ? timelineBars(run, now) : [], [run, now]);
   const states = useMemo(() => Object.fromEntries(timelineStates.map(state => [state, t(graphStateLabel(state))])) as Record<GraphState, string>, [t]);
   const colors = useStateColors();
@@ -193,6 +214,10 @@ export function RunTab({ api, epoch, runId, visible, onActivate, onGone, write =
     {bars.length > 0 && <section className="workflow-run-section">
       <h3>{t("Timeline")}</h3>
       <Chart option={option} ariaLabel={t("Timeline of the steps and sessions of the run")} height={Math.min(560, 64 + bars.length * 24)} visible={visible} onSelect={select} />
+    </section>}
+    {scriptCalls.length > 0 && <section className="workflow-run-section">
+      <h3>{t("Calls")}<span className="count">{scriptCalls.length}</span></h3>
+      <ScriptCalls calls={scriptCalls} expandable />
     </section>}
     {run.presented && run.presented.length > 0 && <section className="workflow-run-section">
       <h3>{t("Presented")}</h3>
