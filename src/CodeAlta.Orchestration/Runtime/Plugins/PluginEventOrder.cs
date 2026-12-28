@@ -11,6 +11,7 @@ namespace CodeAlta.Orchestration.Runtime.Plugins;
 /// </remarks>
 internal sealed class PluginEventOrder
 {
+    private static readonly TimeSpan MaxPatience = TimeSpan.FromMilliseconds(int.MaxValue);
     private readonly object _gate = new();
     private readonly Dictionary<string, Turn> _lastTurns = new(StringComparer.OrdinalIgnoreCase);
     private readonly TimeSpan _patience;
@@ -23,8 +24,11 @@ internal sealed class PluginEventOrder
 
     /// <summary>Initializes an order.</summary>
     /// <param name="patience">How long an event waits for the one before it.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="patience"/> is negative or exceeds the maximum timer duration.</exception>
     internal PluginEventOrder(TimeSpan patience)
     {
+        if (patience < TimeSpan.Zero || patience > MaxPatience)
+            throw new ArgumentOutOfRangeException(nameof(patience), patience, "Patience must be non-negative and within the timer range.");
         _patience = patience;
     }
 
@@ -34,7 +38,7 @@ internal sealed class PluginEventOrder
         get { lock (_gate) return _lastTurns.Count; }
     }
 
-    /// <summary>Takes the next turn of a session. The caller must finish it, also when the event is not observed.</summary>
+    /// <summary>Takes the next turn of a session. The caller must finish it after observing, or skip it when the event is not observed.</summary>
     /// <param name="sessionId">The session of the event.</param>
     /// <returns>The turn of the event.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sessionId"/> is <see langword="null"/>.</exception>
@@ -89,6 +93,23 @@ internal sealed class PluginEventOrder
         {
             _order.Finish(this);
             _finished.TrySetResult();
+        }
+
+        /// <summary>Leaves the turn unused while keeping the event before it ahead of later events.</summary>
+        internal void Skip()
+        {
+            if (_previous.IsCompleted)
+            {
+                Finish();
+                return;
+            }
+
+            _ = _previous.ContinueWith(
+                static (_, state) => ((Turn)state!).Finish(),
+                this,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
     }
 }

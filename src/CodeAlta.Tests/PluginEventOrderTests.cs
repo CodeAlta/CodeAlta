@@ -56,6 +56,82 @@ public sealed class PluginEventOrderTests
     }
 
     [TestMethod]
+    public void Constructor_RejectsNegativeOrExcessivePatience()
+    {
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new PluginEventOrder(TimeSpan.FromMilliseconds(-1)));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new PluginEventOrder(Timeout.InfiniteTimeSpan));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new PluginEventOrder(TimeSpan.MaxValue));
+
+        var zero = new PluginEventOrder(TimeSpan.Zero);
+        Assert.AreEqual(0, zero.ActiveSessions);
+    }
+
+    [TestMethod]
+    public async Task Turn_Skip_KeepsPreviousTurnAheadOfLaterTurnsAndCleansUp()
+    {
+        var order = new PluginEventOrder(Deadline * 6);
+        var first = order.Take("session");
+        var second = order.Take("session");
+        second.Skip();
+
+        var third = order.Take("session");
+        var waiting = third.WaitAsync().AsTask();
+        await Task.Delay(50);
+        Assert.IsFalse(waiting.IsCompleted);
+        Assert.IsFalse(second.Finished.IsCompleted);
+
+        first.Finish();
+        await waiting.WithinAsync(Deadline);
+        Assert.IsTrue(second.Finished.IsCompleted);
+        third.Finish();
+        Assert.AreEqual(0, order.ActiveSessions);
+
+        // Skipping the last turn of a session still cleans up once the earlier turn finishes.
+        var fourth = order.Take("session");
+        var fifth = order.Take("session");
+        fifth.Skip();
+        Assert.AreEqual(1, order.ActiveSessions);
+
+        fourth.Finish();
+        await fifth.Finished.WithinAsync(Deadline);
+        Assert.AreEqual(0, order.ActiveSessions);
+    }
+
+    [TestMethod]
+    public async Task Publication_SkippedWhileEarlierEventIsInFlight_CompletesImmediatelyAndKeepsOrder()
+    {
+        var order = new PluginEventOrder(Deadline * 6);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPublication = new SessionRuntimeService.LiveEventPublication(new object()) { Order = order };
+        var first = firstPublication.CompleteAsync(Publish(Envelope()), () => { },
+            _ => { entered.TrySetResult(); return release.Task; },
+            () => Task.CompletedTask, (_, _) => { });
+        await entered.Task.WithinAsync(Deadline);
+
+        var prerequisite = new SessionRuntimeService.LiveEventObservationPrerequisite(new object(), cleanupReleased: false, new IOException("not released"));
+        var skippedPublication = new SessionRuntimeService.LiveEventPublication(new object()) { ObservationPrerequisite = prerequisite, Order = order };
+        var skippedObserved = false;
+        await skippedPublication.CompleteAsync(Publish(Envelope()), () => { },
+            _ => { skippedObserved = true; return Task.CompletedTask; },
+            () => Task.CompletedTask, (_, _) => { }).WithinAsync(Deadline);
+        Assert.IsFalse(skippedObserved);
+        Assert.IsFalse(first.IsCompleted);
+
+        var thirdObserved = false;
+        var third = Observe(order, () => thirdObserved = true);
+        await Task.Delay(50);
+        Assert.IsFalse(thirdObserved);
+        Assert.IsFalse(third.IsCompleted);
+
+        release.TrySetResult();
+        await first.WithinAsync(Deadline);
+        await third.WithinAsync(Deadline);
+        Assert.IsTrue(thirdObserved);
+        Assert.AreEqual(0, order.ActiveSessions);
+    }
+
+    [TestMethod]
     public async Task Publication_ThatMayNotObserve_DoesNotHoldTheNextEvent()
     {
         var order = new PluginEventOrder(Deadline * 6);

@@ -11,6 +11,7 @@ public sealed partial class SessionRuntimeService
     internal string? PluginEventCurrentProjectId { get; init; }
     internal string? PluginEventCurrentProjectPath { get; init; }
     private readonly PluginEventOrder _pluginEventOrder = new();
+    private PluginEventOrder? ActivePluginEventOrder => PluginEventObserver is not null ? _pluginEventOrder : null;
 
     private RuntimePluginAgentEventEnvelope CapturePluginEvent(AgentEvent publishedEvent, string sessionId,
         string? projectId, string? workingDirectory)
@@ -322,10 +323,18 @@ public sealed partial class SessionRuntimeService
                     await ObservationOriginal.ConfigureAwait(false);
                 }
                 catch (Exception failure) { ObservationFailure = CaptureFailure(ObservationOriginal, failure); }
+                finally
+                {
+                    // Independent work of the event does not hold the next event.
+                    _turn?.Finish();
+                }
+            }
+            else
+            {
+                // Keep any earlier in-flight observation ahead of later events without blocking this one.
+                _turn?.Skip();
             }
 
-            // Also when the event is not observed; its independent work does not hold the next event.
-            _turn?.Finish();
             RecordRetention(ObservationFailure);
             if (ReleaseFailure is not null)
                 RecordRetention(new AgentDependencyRetentionException("live plugin event", "publication release", [ReleaseFailure], this));
