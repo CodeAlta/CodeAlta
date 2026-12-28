@@ -264,6 +264,24 @@ export const memoryMessages = {
     "Ein Agent steuert dieses Fenster: Nehmen Sie diese Änderung vor, sobald er fertig ist.",
     "エージェントがこのウィンドウを操作中です。操作が終わってからこの変更を行ってください。",
     "智能体正在操作此窗口：请在它停止后再进行此更改。"],
+  "Release UI tools": [
+    "Liberar herramientas de interfaz",
+    "Libérer les outils d’interface",
+    "UI-Werkzeuge freigeben",
+    "UI ツールを解放",
+    "释放界面工具"],
+  "UI tools were released. Try the action again.": [
+    "Se liberaron las herramientas de interfaz. Intenta la acción de nuevo.",
+    "Les outils d’interface ont été libérés. Réessayez l’action.",
+    "Die UI-Werkzeuge wurden freigegeben. Versuchen Sie die Aktion erneut.",
+    "UI ツールを解放しました。もう一度操作してください。",
+    "已释放界面工具。请重试该操作。"],
+  "UI tools could not be released.": [
+    "No se pudieron liberar las herramientas de interfaz.",
+    "Les outils d’interface n’ont pas pu être libérés.",
+    "Die UI-Werkzeuge konnten nicht freigegeben werden.",
+    "UI ツールを解放できませんでした。",
+    "无法释放界面工具。"],
   "…and {count} more.": ["…y {count} más.", "…et {count} de plus.", "…und {count} weitere.", "…ほか {count} 件。", "…以及另外 {count} 项。"],
 
   // The explorer.

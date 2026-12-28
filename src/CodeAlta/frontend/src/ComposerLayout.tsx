@@ -18,19 +18,24 @@ export function useComposerLayout(preferredHeight: number | undefined, onHeight:
       const editor = surface?.querySelector<HTMLElement>(":scope > .prompt-editor");
       return surface && editor && surface.offsetHeight > 0 && editor.offsetHeight > 0 ? { surface, editor } : null;
     };
-    // The height of what the surface holds, not the height it is given: its least height, set from the last measure,
-    // stretches it, so a measure of that height would keep the room of what showed in it once it is gone.
-    const held = (surface: HTMLElement) => {
-      const top = surface.getBoundingClientRect().top;
-      let bottom = top;
-      for (const child of Array.from(surface.children)) {
+    // The height of what a container holds, not the height it is given: a least height or a resized region stretches it,
+    // so measuring its own box or scrollHeight would keep the room of what showed in it once it is gone, and mixing
+    // integer-rounded scrollHeight/offsetHeight with sub-pixel layout at fractional DPI oscillates by 1px (#723).
+    const held = (container: HTMLElement) => {
+      let top = Infinity, bottom = -Infinity;
+      for (const child of Array.from(container.children)) {
         if (!(child instanceof HTMLElement)) continue;
         const childStyle = getComputedStyle(child);
-        if (childStyle.display === "none" || childStyle.position === "absolute" || childStyle.position === "fixed") continue;
-        bottom = Math.max(bottom, child.getBoundingClientRect().bottom + parseFloat(childStyle.marginBottom));
+        if (childStyle.display === "none" || childStyle.display === "contents" || childStyle.position === "absolute" || childStyle.position === "fixed") continue;
+        const box = child.getBoundingClientRect();
+        top = Math.min(top, box.top - parseFloat(childStyle.marginTop));
+        bottom = Math.max(bottom, box.bottom + parseFloat(childStyle.marginBottom));
       }
-      const surfaceStyle = getComputedStyle(surface);
-      return Math.ceil(bottom - top + parseFloat(surfaceStyle.paddingBottom) + parseFloat(surfaceStyle.borderBottomWidth));
+      if (top > bottom) return 0;
+      const containerStyle = getComputedStyle(container);
+      return bottom - top
+        + parseFloat(containerStyle.paddingTop) + parseFloat(containerStyle.paddingBottom)
+        + parseFloat(containerStyle.borderTopWidth) + parseFloat(containerStyle.borderBottomWidth);
     };
     const measure = () => {
       const style = getComputedStyle(workspace);
@@ -49,7 +54,8 @@ export function useComposerLayout(preferredHeight: number | undefined, onHeight:
       if (shown && watched !== shown.surface) watch(shown);
       const natural = shown ? held(shown.surface) : 0;
       const { surface, region: minimum } = shown
-        ? composerMinimum(region.scrollHeight - shown.surface.offsetHeight + natural, natural, shown.editor.offsetHeight) : { surface: 0, region: 0 };
+        ? composerMinimum(held(region) - shown.surface.getBoundingClientRect().height + natural, natural, shown.editor.getBoundingClientRect().height)
+        : { surface: 0, region: 0 };
       setLayout(old => old.available === available && old.rendered === rendered && old.surface === surface && old.minimum === minimum
         ? old : { available, rendered, surface, minimum });
     };
@@ -68,6 +74,7 @@ export function useComposerLayout(preferredHeight: number | undefined, onHeight:
     const changed = () => {
       sizes.disconnect(); sizes.observe(workspace);
       for (const child of Array.from(workspace.children)) sizes.observe(child);
+      for (const child of Array.from(region.children)) sizes.observe(child);
       const shown = prompt();
       if (shown) watch(shown);
       measure();

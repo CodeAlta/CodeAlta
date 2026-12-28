@@ -107,6 +107,42 @@ export type SandboxNote = Readonly<{ profile: string; text: string;
   /** The user allowed the command to run outside the sandbox. */
   outside: boolean }>;
 
+/** Why a tool call was denied before it ran, and what the user said with the denial when they did. */
+export type ToolDenial = Readonly<{
+  by: "user" | "policy" | "unattended";
+  outsideSandbox: boolean;
+  /** What the user typed with the denial ("The user said: …"); null when they said nothing or did not decide. */
+  feedback: string | null;
+}>;
+
+const outsideSandboxUserDenial = /^[A-Za-z0-9_.-]+ did not run: the user did not allow it to run outside the sandbox\.(?:\s+The user said:\s*([\s\S]+))?$/u;
+const outsideSandboxBlockedDenial = /^[A-Za-z0-9_.-]+ did not run: it may not run outside the sandbox\.\s*([\s\S]+)$/u;
+const userDenialSentence = /(?:^|\n|[.!?]\s+|:\s+)The user denied this action in CodeAlta\.(?:\s+The user said:\s*([\s\S]+))?/u;
+const policyDenialSentence = /^(?:[A-Za-z0-9_.-]+ was not run\.\s+)?CodeAlta's permission rules denied this action(?:[:.][\s\S]*)?$/u;
+const unattendedDenialSentence = /^(?:[A-Za-z0-9_.-]+ was not run\.\s+)?CodeAlta denied this action without asking the user(?:[:.][\s\S]*)?$/u;
+
+/**
+ * Reads a permission denial from a failed tool call's error text, including what the user typed with the denial
+ * (`The user said: …`). Returns null for a command that ran (`exit_code: …`) or any other failure.
+ */
+export function readToolDenial(value: string | null | undefined): ToolDenial | null {
+  const raw = value?.trim();
+  if (!raw || raw.startsWith("exit_code: ")) return null;
+  const outsideUser = outsideSandboxUserDenial.exec(raw);
+  if (outsideUser) return { by: "user", outsideSandbox: true, feedback: outsideUser[1]?.trim() || null };
+  const outsideBlocked = outsideSandboxBlockedDenial.exec(raw);
+  if (outsideBlocked) {
+    const detail = outsideBlocked[1].trim();
+    const by = detail.startsWith("CodeAlta denied this action without asking the user") ? "unattended" : "policy";
+    return { by, outsideSandbox: true, feedback: null };
+  }
+  const byUser = userDenialSentence.exec(raw);
+  if (byUser) return { by: "user", outsideSandbox: false, feedback: byUser[1]?.trim() || null };
+  if (policyDenialSentence.test(raw)) return { by: "policy", outsideSandbox: false, feedback: null };
+  if (unattendedDenialSentence.test(raw)) return { by: "unattended", outsideSandbox: false, feedback: null };
+  return null;
+}
+
 /** The result of the `shell_command` tool as its text states it. */
 export type ShellResult = Readonly<{ exitCode: number; workingDirectory: string; stdout: string; stderr: string;
   /** The note of the sandbox the command ran in, or outside of; null for a session that is not sandboxed. */

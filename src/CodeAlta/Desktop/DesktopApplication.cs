@@ -1271,10 +1271,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 .FirstOrDefault()?.ForgetSessionActivity(sessionId);
         host.RuntimeService.SessionRewound += ForgetMcpActivity;
         host.RuntimeService.SessionDeleted += ForgetMcpActivity;
-        // A session that is deleted takes its browser tabs with it.
+        // A session that is deleted takes its browser tabs and UI tools with it.
         host.RuntimeService.SessionDeleted += sessionId =>
         {
             state.BrowserHost.ReleaseTools(sessionId);
+            state.UiSessions.Forget(sessionId);
             _ = sessionBrowsers.ForgetAsync(sessionId);
         };
         // What the browsers of sessions that are gone kept, deleted while CodeAlta did not run or by their retention.
@@ -1690,6 +1691,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             var principal = await host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, null, token).ConfigureAwait(false);
             return principal.IsConfidential || principal.IsTainted;
         };
+        // Only sessions that are actively running right now block person-only memory actions; idle sessions keep
+        // their UI tools for later turns without blocking the user.
+        uiSessions.SessionRunning = sessionId => (host.RuntimeService.IsSessionActivelyRunning(sessionId, out var title), title);
         // The browser of a session works in its folder, keeps to its sandbox, asks its user on its card, and never
         // reaches the ports of CodeAlta.
         browserHost.WorkFolder = (sessionId, token) => SessionFolderAsync(host, sessionId, token);
@@ -2024,7 +2028,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         builder.AddSessionOperationsService(state.Operations!);
         builder.AddSessionAsksService(state.Asks!);
         builder.AddSessionNotesService(new SessionNotesService(host.WorkspaceReads, host.RuntimeService, epoch));
-        builder.AddMemoryService(new MemoryService(host, epoch, () => state.UiSessions.HasActiveUiSession));
+        builder.AddMemoryService(new MemoryService(
+            host,
+            epoch,
+            () => [.. state.UiSessions.GetBlockingSessions().Select(static s => new MemoryUiAutomationBlocker(s.SessionId, s.Title))],
+            state.UiSessions.TryReleaseAll));
         builder.AddSideQuestionService(new SideQuestionService(host.RuntimeService, host.Commands, epoch));
         // A command of a session runs in its folder with the variables of its commands; one of the session to start,
         // in the folder of its project with the identity of the space the window shows, as a terminal of the window.

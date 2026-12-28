@@ -531,6 +531,15 @@ public sealed class CopilotSdkTurnExecutorTests
             // An unattended host saying "yes" by default isn't a person's approval.
             f.Executor.AttachRun(new("session", f.Request.RunId, (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), null));
             Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await decide(permission, new()));
+            // User denials carry the canonical CodeAlta denial sentence and any typed reply.
+            f.Executor.AttachRun(new("session", f.Request.RunId, (_, _) => Task.FromResult(AgentPermissionDecision.DeniedByUser("use tmp instead")), null));
+            var rejectedWithReply = await decide(permission, new()) as PermissionDecisionReject;
+            Assert.IsNotNull(rejectedWithReply);
+            Assert.AreEqual("The user denied this action in CodeAlta. The user said: use tmp instead", rejectedWithReply.Feedback);
+            f.Executor.AttachRun(new("session", f.Request.RunId, (_, _) => Task.FromResult(AgentPermissionDecision.DeniedByUser()), null));
+            var rejectedPlain = await decide(permission, new()) as PermissionDecisionReject;
+            Assert.IsNotNull(rejectedPlain);
+            Assert.AreEqual("The user denied this action in CodeAlta.", rejectedPlain.Feedback);
             var hooks = options.Hooks.Handlers!;
             var denial = await hooks.OnPreToolUse!(new() { ToolName = "bash", ToolCallId = "x", ToolArgs = Json("{\"command\":\"echo hi\"}") }, new());
             Assert.AreEqual("deny", denial!.PermissionDecision);

@@ -1,6 +1,7 @@
 // What the phone shows of the work items of this computer (the tasks and the plans of its projects), without the DOM: their
 // addresses, their words, their order and what can be done to each, as the Work items tab of the desktop has them.
-import type { WorkItem, WorkItemAction, WorkStage } from "./contract";
+import type { KeyValueStore } from "./api";
+import type { WorkItem, WorkItemAction, WorkStage, WorkStageCounts } from "./contract";
 
 /** The address of the list of work items. */
 export const workListHash = "#/work";
@@ -54,19 +55,47 @@ export function workKindTone(item: Pick<WorkItem, "kind" | "category">): WorkTon
   return item.kind === "plan" ? "primary" : item.category === "problem" ? "danger" : item.category === "gap" ? "warning" : "primary";
 }
 
-const stageLabels: Readonly<Record<WorkStage, string>> = { todo: "Inbox", running: "In progress", later: "Backlog", closed: "Closed" };
+/** The four stages of the list, in the order the Work items tab of the desktop shows them. */
+export const workStages: readonly WorkStage[] = ["todo", "running", "later", "closed"];
 
-/** The items of one stage, under its name. */
-export type WorkSection = Readonly<{ stage: WorkStage; label: string; items: readonly WorkItem[] }>;
+/** Where the phone keeps the stage last chosen on the list of work items. */
+export const workStageKey = "alta.workStage";
+
+const stageLabels: Readonly<Record<WorkStage, string>> = { todo: "Inbox", running: "In progress", later: "Backlog", closed: "Closed" };
+const stageEmpty: Readonly<Record<WorkStage, string>> = {
+  todo: "Nothing waits for a decision.",
+  running: "Nothing is in progress.",
+  later: "Nothing is set aside for later.",
+  closed: "Nothing here. The settings say whether closed tasks and completed plans are kept.",
+};
+
+/** The name of a stage, as the Work items tab of the desktop writes it. */
+export const workStageLabel = (stage: WorkStage): string => stageLabels[stage];
+
+/** What the list says when a stage has no items. */
+export const workStageEmptyText = (stage: WorkStage): string => stageEmpty[stage];
+
+/** The stage last chosen on this phone, or Inbox when none (or an unknown value) was kept. */
+export function readWorkStage(store: Pick<KeyValueStore, "get">): WorkStage {
+  const kept = store.get(workStageKey);
+  return kept === "todo" || kept === "running" || kept === "later" || kept === "closed" ? kept : "todo";
+}
 
 /**
- * The list in sections: what waits for a decision, what is being done, what is set aside, each with its newest items first
- * (an item that does not say when it was created comes last; the same day is ordered by title, so that the list does not move).
+ * The items of one stage, newest first (an item that does not say when it was created comes last; the same day is ordered by
+ * title, so that the list does not move).
  */
-export function workSections(items: readonly WorkItem[]): readonly WorkSection[] {
+export function workStageItems(items: readonly WorkItem[], stage: WorkStage): readonly WorkItem[] {
   const newest = (a: WorkItem, b: WorkItem) => (a.created && b.created ? b.created.localeCompare(a.created) : a.created ? -1 : b.created ? 1 : 0) || a.title.localeCompare(b.title);
-  return (["todo", "running", "later", "closed"] as const).map(stage => ({ stage, label: stageLabels[stage], items: items.filter(item => item.stage === stage).sort(newest) }))
-    .filter(section => section.items.length > 0);
+  return items.filter(item => item.stage === stage).sort(newest);
+}
+
+/** The count of every stage: what the computer answered, or counted from `items` when an older CodeAlta did not send counts. */
+export function workStageCounts(items: readonly WorkItem[], counts?: Partial<WorkStageCounts> | null): WorkStageCounts {
+  if (counts) return { todo: counts.todo ?? 0, running: counts.running ?? 0, later: counts.later ?? 0, closed: counts.closed ?? 0 };
+  const counted = { todo: 0, running: 0, later: 0, closed: 0 };
+  for (const item of items) counted[item.stage]++;
+  return counted;
 }
 
 /** Whether an item can be started in a new session: it waits, or it is set aside. */

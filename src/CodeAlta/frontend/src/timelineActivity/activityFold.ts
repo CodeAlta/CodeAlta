@@ -1,6 +1,7 @@
 import { liveTextItem, liveToolItem } from "../liveTimeline";
 import type { ReconciledRow } from "../reconcileTimeline";
 import type { ScriptRun, TimelineItem } from "../timeline";
+import type { ToolDenial } from "../toolCall";
 import { hasWorkflowBlock } from "../workflows/runFlow";
 import type { TimelineEntryType } from "../timelineEmphasis/timelineEmphasis";
 import type { TimelineGroup } from "../toolGroups";
@@ -262,10 +263,37 @@ export function activityExpanded(groups: readonly TimelineGroup[], choices: Read
   return !focused || !!found && activityHolds(groups, found);
 }
 
+/** A denied tool call of an activity, surfaced under its folded line so the user's denial and reply stay visible. */
+export type ActivityDenial = Readonly<{
+  /** The key of its row: its details dialog opens by it. */
+  rowKey: string;
+  item: TimelineItem;
+  title: string;
+  /** What the denied call tried to run or touch: a command, a path, a query. */
+  detail: string | null;
+  detailIsCode: boolean;
+  denial: ToolDenial;
+}>;
+
+/**
+ * The user-denied and outside-sandbox-denied tool calls of an activity, in order: shown under its folded line so the
+ * user immediately sees their denial and any reply they typed went through without opening the tool details modal.
+ */
+export function activityDenials(groups: readonly TimelineGroup[]): ActivityDenial[] {
+  const denials: ActivityDenial[] = [];
+  for (const group of groups) for (const row of group.rows) {
+    const item = itemOf(row);
+    if (item.category !== "tool" || !item.toolDenial) continue;
+    if (item.toolDenial.by !== "user" && !item.toolDenial.outsideSandbox) continue;
+    denials.push({ rowKey: row.key, item, title: item.title, detail: item.summary, detailIsCode: item.summaryIsCode, denial: item.toolDenial });
+  }
+  return denials;
+}
+
 /** Whether what a row of a block shows once it is open has a text: the search opens that block, and marks the text in the page. */
 export function activityHolds(groups: readonly TimelineGroup[], pattern: RegExp): boolean {
   return groups.some(group => group.rows.some(row => {
     const item = itemOf(row), job = item.jobResult;
-    return [item.title, item.summary, item.markdown, item.toolOutput, job?.title, job?.command, job?.result].some(text => !!text && text.search(pattern) >= 0);
+    return [item.title, item.summary, item.markdown, item.toolOutput, item.toolDenial?.feedback, job?.title, job?.command, job?.result].some(text => !!text && text.search(pattern) >= 0);
   }));
 }

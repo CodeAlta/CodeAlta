@@ -32,6 +32,17 @@ test("tool cards keep output statistics separate from clipped previews and expos
     toolPhase: "failed", toolOutput: "incomplete preview" }} />);
   assert.match(unknown, /tool-outcome[^>]*>Failed/);
   assert.doesNotMatch(unknown, /tool-output-stats/);
+
+  const longReply = "you should already have access to api.github.com — no need to leave the sandbox for this request";
+  const denied = renderToStaticMarkup(<TimelineMessage toolTile item={{ ...record, category: "tool", title: "shell_command",
+    summary: "python3 -c 'import urllib'", summaryIsCode: true, toolPhase: "failed",
+    toolOutput: "shell_command did not run: the user did not allow it to run outside the sandbox.",
+    toolOutputLines: 1, toolOutputBytes: 180,
+    toolDenial: { by: "user", outsideSandbox: true, feedback: longReply } }} />);
+  assert.match(denied, /data-tool-denied="user"/);
+  assert.match(denied, /tool-outcome[^>]*>Denied outside the sandbox/);
+  assert.match(denied, new RegExp(`tool-denial-reply-text[^>]*>${longReply}`));
+  assert.doesNotMatch(denied, /tool-result-preview|tool-output-stats/);
 });
 
 test("background-job results are compact clickable cards, not inline command and output blocks", () => {

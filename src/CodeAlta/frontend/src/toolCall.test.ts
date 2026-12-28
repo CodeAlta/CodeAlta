@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TimelineItem } from "./timeline";
 import { altaEnvelope, argumentEntries, callDuration, changedFiles, countLines, diffFiles, formatDuration, formatSize, highlightDiffRows, highlightLanguage,
-  highlightLines, matchRanges, outputShape, parseArguments, parseDirectoryListing, parseJsonRecords, parseNumberedLines, parseSearchMatches, parseShellResult, splitSandboxNote,
+  highlightLines, matchRanges, outputShape, parseArguments, parseDirectoryListing, parseJsonRecords, parseNumberedLines, parseSearchMatches, parseShellResult, readToolDenial, splitSandboxNote,
   patchFiles, toolCallFromItem, toolCallFromRecord, toolFamily, toolState, type ToolCall, type ToolCallRecord } from "./toolCall";
 
 const item = (overrides: Partial<TimelineItem>): TimelineItem => ({ key: "40", eventType: "activity", category: "tool", icon: "tool", title: "shell_command",
@@ -83,6 +83,35 @@ test("the note of a sandbox after the output of a command is read apart, and the
   assert.equal(parseShellResult(printed)!.sandbox, null);
   assert.equal(parseShellResult(printed)!.stdout, "[sandbox: fake] printed\nmore");
   assert.deepEqual(splitSandboxNote("no note"), { output: "no note", note: null });
+});
+
+test("permission denials and user replies are read from tool errors without false positives on commands that ran", () => {
+  assert.deepEqual(readToolDenial("shell_command did not run: the user did not allow it to run outside the sandbox. The user said: you should already have access to api.github.com"),
+    { by: "user", outsideSandbox: true, feedback: "you should already have access to api.github.com" });
+  assert.deepEqual(readToolDenial("shell_command did not run: the user did not allow it to run outside the sandbox. The user said: line one\nline two"),
+    { by: "user", outsideSandbox: true, feedback: "line one\nline two" });
+  assert.deepEqual(readToolDenial("shell_command did not run: the user did not allow it to run outside the sandbox."),
+    { by: "user", outsideSandbox: true, feedback: null });
+  assert.deepEqual(readToolDenial("shell_command did not run: it may not run outside the sandbox. CodeAlta's permission rules denied this action: no rule approves it."),
+    { by: "policy", outsideSandbox: true, feedback: null });
+  assert.deepEqual(readToolDenial("shell_command did not run: it may not run outside the sandbox. CodeAlta denied this action without asking the user: this run has no user."),
+    { by: "unattended", outsideSandbox: true, feedback: null });
+  assert.deepEqual(readToolDenial("write_file was not run. The user denied this action in CodeAlta. The user said: patch the copy under tmp instead"),
+    { by: "user", outsideSandbox: false, feedback: "patch the copy under tmp instead" });
+  assert.deepEqual(readToolDenial("shell_command was not run. The user denied this action in CodeAlta."),
+    { by: "user", outsideSandbox: false, feedback: null });
+  assert.deepEqual(readToolDenial("The user doesn't want to proceed with this tool use. To tell you how to proceed, the user said:\nThe user denied this action in CodeAlta. The user said: push to the fork instead"),
+    { by: "user", outsideSandbox: false, feedback: "push to the fork instead" });
+  assert.deepEqual(readToolDenial("This session may not use the user's own Chrome. The user denied this action in CodeAlta. Browse in the isolated profile instead."),
+    { by: "user", outsideSandbox: false, feedback: null });
+  assert.deepEqual(readToolDenial("shell_command was not run. CodeAlta's permission rules denied this action: no rule approves it."),
+    { by: "policy", outsideSandbox: false, feedback: null });
+  assert.deepEqual(readToolDenial("shell_command was not run. CodeAlta denied this action without asking the user: this run has no user."),
+    { by: "unattended", outsideSandbox: false, feedback: null });
+  // A command that actually ran and printed denial text in stdout/stderr must never be misread as a denial.
+  assert.equal(readToolDenial("exit_code: 1\nworking_directory: /tmp\nstdout:\nThe user denied this action in CodeAlta. The user said: fake\nstderr:\n(empty)"), null);
+  assert.equal(readToolDenial("Command exited with code 1"), null);
+  assert.equal(readToolDenial(null), null);
 });
 
 test("numbered lines are read only when every line has the next number", () => {

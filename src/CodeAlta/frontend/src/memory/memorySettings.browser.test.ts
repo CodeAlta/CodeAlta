@@ -747,3 +747,29 @@ test("a memory that changed since it was shown is not accepted unread, a form is
     assert.deepEqual(page.problems, []);
   }, options);
 });
+
+test("when an active UI automation session blocks rejecting a pending memory, the notice names it and offers a button to release UI tools", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await ready(page);
+    await page.click(".memory-pending-review");
+    await page.until(`document.querySelectorAll('.memory-pending .memory-triage-list > li').length === 2`, "pending queue open");
+
+    // Simulate an actively running session holding UI tools.
+    await page.evaluate(`memoryFixture.held.uiBlocker = 'Session "Inspect UI" is driving this window with UI tools.'; true`);
+    const review = tier(".memory-pending", "needs_review");
+    await page.clickText(`${review} .memory-item-actions button`, "Reject");
+    await page.until(`document.querySelector('.memory-settings .settings-notice-action')?.textContent === 'Release UI tools'`, "warning notice with release button");
+    const warningText = await page.evaluate<string>(`document.querySelector('.memory-settings [role=alert].bp6-callout')?.textContent ?? ''`);
+    assert.match(warningText, /An agent is driving this window/);
+    assert.match(warningText, /Session "Inspect UI" is driving this window with UI tools\./);
+    assert.equal(await page.evaluate(`document.querySelectorAll('.memory-pending .memory-triage-list > li').length`), 2, "pending item stays while blocked");
+
+    // Clicking "Release UI tools" calls releaseUiAutomation and lets the retry succeed.
+    await page.click(".memory-settings .settings-notice-action");
+    await page.until(`${calls("releaseUiAutomation")}.length === 1 && document.querySelector('.memory-settings [role=status].bp6-callout')?.textContent?.includes('UI tools were released')`, "UI tools released");
+    await page.clickText(`${review} .memory-item-actions button`, "Reject");
+    await page.until(`document.querySelectorAll('.memory-pending .memory-triage-list > li').length === 1`, "pending item rejected after release");
+    assert.deepEqual(await page.evaluate(overflow), []);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});

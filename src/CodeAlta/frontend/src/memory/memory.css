@@ -2,6 +2,9 @@
 
 /* The page is measured by its own width: Settings gives it what its navigation leaves, far less than the window. */
 .memory-settings { display: flex; flex-direction: column; gap: 14px; container: memory-page / inline-size; }
+.memory-settings .settings-notice-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.memory-settings .settings-notice-text { min-width: 0; flex: 1 1 auto; }
+.memory-settings .settings-notice-action { flex: none; }
 .memory-settings .memory-wide { grid-column: 1 / -1; }
 .memory-settings .memory-grid { align-items: start; }
 

@@ -45,6 +45,20 @@
 .timeline-activity-step-dot { flex: none; width: 6px; height: 6px; margin-inline: 2px; border-radius: 50%; background: var(--step-tone); }
 .timeline-activity-step-spinner { color: var(--step-tone); }
 
+/* Denied tool calls and what the user typed with them, visible under the folded line while running and once done. */
+.timeline-activity-denials { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 2px 10px 6px 29px; }
+.timeline-denial-card { --denial-tone: var(--red); display: flex; flex-direction: column; min-width: 0; border: 1px solid color-mix(in srgb, var(--denial-tone) 24%, var(--line)); border-left: 3px solid var(--denial-tone); border-radius: 6px; background: color-mix(in srgb, var(--denial-tone) 5%, var(--panel)); animation: timeline-activity-step 220ms ease-out; }
+.timeline-denial-card[data-by="user"][data-has-feedback="true"] { --denial-tone: var(--user-accent); background: color-mix(in srgb, var(--user-accent) 7%, var(--panel)); }
+.timeline-denial-card[data-by="policy"], .timeline-denial-card[data-by="unattended"] { --denial-tone: var(--yellow); }
+.timeline-denial-header { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 5px 10px 5px 8px; border: 0; border-radius: inherit; background: transparent; color: var(--muted); font-size: 12px; line-height: 18px; text-align: start; cursor: pointer; }
+.timeline-denial-header:hover { background: color-mix(in srgb, var(--denial-tone) 8%, transparent); color: var(--text); }
+.timeline-denial-header:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.timeline-denial-icon { flex: none; color: var(--denial-tone); }
+.timeline-denial-label { flex: none; font-weight: 600; color: var(--text); }
+.timeline-denial-card[data-by="user"][data-has-feedback="true"] .timeline-denial-label { color: var(--user-accent); }
+.timeline-denial-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11.5px/18px var(--bp-typography-family-mono); opacity: .85; }
+.timeline-denial-feedback { margin: 0; padding: 0 10px 7px 27px; color: var(--text); font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
 /* The images the model read during the work, under its folded line: a strip of thumbnails that wraps, aligned with
    the steps. It stays once the work is over; opened, the rows show each image where it was read. */
 .timeline-activity-images { min-width: 0; margin: 0 10px 6px 29px; padding: 0 0 0 10px; border-left: 1px solid var(--line); animation: timeline-activity-step 220ms ease-out; }
@@ -70,7 +84,7 @@
 @keyframes timeline-activity-step { from { opacity: 0; transform: translateY(3px); } }
 @keyframes timeline-activity-open { from { opacity: 0; transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) {
-  .timeline-activity[data-state="running"]::after, .timeline-activity-steps li, .timeline-activity-body { animation: none; }
+  .timeline-activity[data-state="running"]::after, .timeline-activity-steps li, .timeline-denial-card, .timeline-activity-body { animation: none; }
   .timeline-activity[data-state="running"] .timeline-activity-headline { animation: none; color: var(--text); background: none; }
   .timeline-activity-chevron { transition: none; }
 }

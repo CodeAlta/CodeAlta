@@ -282,3 +282,14 @@ test("a session that a machine does not have says where it is: the 409 of not_on
   assert.deepEqual([busy.code, busy.movedTo], [null, null], "any other 409 is no move");
   assert.equal(((await api.session("@m2/s1").catch((e: unknown) => e)) as ApiError).movedTo?.machineId, "local");
 });
+
+test("workItems passes projects and asks for closed items only when requested", async () => {
+  const empty = JSON.stringify({ items: [], counts: { todo: 0, running: 0, later: 0, closed: 0 }, error: null });
+  const { fetch, calls } = server({ "/api/work": [[200, empty], [200, empty], [200, empty], [200, empty]] });
+  const api = createApi({ fetch, store: memoryStore(), onSignedOut: () => { } });
+  await api.workItems([]);
+  await api.workItems(["p1"], "open");
+  await api.workItems([], "closed");
+  await api.workItems(["p1", "p2"], "closed");
+  assert.deepEqual(calls.map(c => c.url), ["/api/work", "/api/work?project=p1", "/api/work?status=closed", "/api/work?project=p1&project=p2&status=closed"]);
+});

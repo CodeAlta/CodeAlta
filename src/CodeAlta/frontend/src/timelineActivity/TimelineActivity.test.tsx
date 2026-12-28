@@ -129,3 +129,28 @@ test("a run of a script with steps is a block of its own, folded or not; its cal
   assert.doesNotMatch(open, /class="script-run"|class="script-calls"/);
   assert.doesNotMatch(open, /class="tool-tile-title" aria-haspopup/, "its title goes to the block, not to a window");
 });
+
+test("denied tool calls and user replies stay visible under folded activities while running and once done, and move onto the tile when opened", () => {
+  const deniedOutside = entry("3", { eventType: "activity", kind: "ToolCall", activityId: "deny-outside", contentId: null, name: "shell_command", phase: "Failed",
+    text: "shell_command did not run: the user did not allow it to run outside the sandbox. The user said: you should already have access to api.github.com",
+    tool: { primary: "python3 -c 'import urllib'", isCommand: true, output: "shell_command did not run: the user did not allow it to run outside the sandbox.", outputLines: 1, outputBytes: 144, exitCode: null, added: null, removed: null, fields: [] } as unknown as Entry["tool"] });
+  const deniedPlain = entry("4", { eventType: "activity", kind: "ToolCall", activityId: "deny-plain", contentId: null, name: "write_file", phase: "Failed",
+    text: "write_file was not run. The user denied this action in CodeAlta.",
+    tool: { primary: "src/config.ts", isCommand: false, output: null, outputLines: 0, outputBytes: null, exitCode: null, added: null, removed: null, fields: [] } as unknown as Entry["tool"] });
+  const entries = [entry("1", { kind: "User" }), call("2", "ok", "Completed", "git status"), deniedOutside, deniedPlain];
+
+  for (const live of [true, false]) {
+    const folded = render(entries, false, live);
+    assert.match(folded, /class="timeline-activity-denials" role="group" aria-label="Denied tool calls"/);
+    assert.match(folded, /You denied shell_command outside the sandbox/);
+    assert.match(folded, /class="timeline-denial-feedback">you should already have access to api\.github\.com<\/p>/);
+    assert.match(folded, /You denied write_file/);
+    assert.match(folded, /data-by="user" data-outside-sandbox="true" data-has-feedback="true"/);
+  }
+
+  const open = render(entries, true, false);
+  assert.doesNotMatch(open, /timeline-activity-denials/, "opened, the denial and reply render on the tool tile itself");
+  assert.match(open, /Denied outside the sandbox/);
+  assert.match(open, /class="tool-denial-reply-text">you should already have access to api\.github\.com<\/p>/);
+  assert.doesNotMatch(render(work, false, false), /timeline-activity-denials/, "normal tool failures do not render denial cards");
+});

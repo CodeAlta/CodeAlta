@@ -159,7 +159,7 @@ export function startMobile(window: Window & typeof globalThis) {
 
   // ---- The work items of this computer (workItemsPage.ts): their list and one item; the new-session form starts one ----
   const workPage = createWorkItemsPage({
-    window, api, list: $("work"), item: $("work-item"), markdown,
+    window, api, store, list: $("work"), item: $("work-item"), markdown,
     // The projects the list of sessions of this computer keeps to.
     projects: () => keptProjects(null),
     toast: text => showToast(text), failure: error => error instanceof SignedOutError ? null : failureText(error, host),

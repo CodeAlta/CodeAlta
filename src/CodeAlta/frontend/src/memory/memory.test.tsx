@@ -302,6 +302,7 @@ test("a refused save says why in the words of the page", () => {
   assert.equal(saveFailure("secret_detected"), "This looks like a secret, so it was not saved.");
   assert.equal(saveFailure("secret_store_unavailable"), "The memory could not be checked for secrets, so it was not saved.");
   assert.equal(saveFailure("revision_conflict"), "This memory changed on disk since it was opened. Close, reload and edit it again.");
+  assert.equal(saveFailure("ui_automation_active"), "An agent is driving this window: make this change once it has stopped.");
   assert.equal(saveFailure("something_new"), "The memory could not be saved.");
   assert.deepEqual(promotionTargets.map(target => [target.value, target.rule]), [["agents", false], ["claude", false], ["alta-rule", true], ["claude-rule", true]]);
 });
@@ -326,7 +327,8 @@ test("the memory mode of a session says what applies when it is not what was ask
   assert.deepEqual(forgetNotice({ status: "ok", removedCount: 0 }, t), { text: "No eligible memories were moved.", intent: "none" });
   assert.deepEqual(forgetNotice({ status: "not_found", removedCount: 0 }, t), { text: "This session is no longer known: nothing was forgotten.", intent: "warning" });
   assert.deepEqual(forgetNotice({ status: "disabled_or_readonly", removedCount: 0 }, t), { text: "Memory is off or read only for this session: nothing was moved.", intent: "warning" });
-  assert.equal(forgetNotice({ status: "ui_automation_active", removedCount: 0 }, t).text, "The memories of this session were not forgotten (ui_automation_active).");
+  assert.equal(forgetNotice({ status: "ui_automation_active", removedCount: 0 }, t).text, "An agent is driving this window: make this change once it has stopped.");
+  assert.equal(forgetNotice({ status: "ui_automation_active", removedCount: 0, errorMessage: 'Session "UI Check" is driving this window with UI tools.' }, t).text, 'Session "UI Check" is driving this window with UI tools.');
   assert.equal(forgetNotice(null, t).text, "The memories of this session were not forgotten (no_answer).");
 
   const html = render(createElement(SessionMemoryModeSelect, { id: "composer-memory-s", state: state({ tainted: true, sandboxed: true, pendingOnly: true, projectOnly: true }), onChange: never, onForget: never, onOpenSettings: never }));

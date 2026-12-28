@@ -11,6 +11,7 @@ import { projectTimelineAttachments, type TimelineAttachment } from "./timelineA
 import { promptRow, promptTokens, type PromptRow } from "./systemPrompt";
 import { parseWorkflowResult, type WorkflowResult } from "./workflows/scriptResult";
 import { readMemoryNote, type MemoryNote } from "./memory/memoryNote";
+import { readToolDenial, type ToolDenial } from "./toolCall";
 
 export type HistoryEntry = HistoryResponse["entries"][number];
 
@@ -65,6 +66,8 @@ export type TimelineItem = Readonly<{
   toolExitCode?: number | null;
   /** The note the sandbox of the session added after a command (`[sandbox: <profile>] …`), when it added one. */
   toolSandbox?: string | null;
+  /** Why a failed tool call was denied before it ran, and what the user typed with the denial when they did. */
+  toolDenial?: ToolDenial;
   /** The MCP server whose view (an MCP App) the call has, when it has one: the row shows it. */
   toolApp?: Readonly<{ server: string }>;
   /** True for a prompt another agent session delivered, shown without its routing envelope. */
@@ -331,16 +334,35 @@ function callItem(first: HistoryEntry, last: HistoryEntry, output: HistoryEntry 
   const base = presentedItem(last);
   const attached = output?.tool ? output : undefined;
   const title = scriptTitleOf(first, last);
+  const exitCode = attached?.tool!.exitCode ?? base.toolExitCode;
+  const toolFields = attached
+    ? [...(base.toolFields ?? []), { path: "content", text: attached.text ?? "", truncated: attached.textTruncated || attached.bodyOmitted }]
+    : base.toolFields;
+  const toolDenial = base.category === "tool"
+    ? toolDenialOf(base.toolPhase, exitCode, toolFields, base.markdown, attached?.text, attached?.tool!.output, base.toolOutput)
+    : undefined;
   // A script reads by its title, under the name of its tool.
   const item: TimelineItem = { ...base, timestamp: first.timestamp, ...scriptCalls ? { scriptCalls } : {}, ...scriptRun ? { scriptRun } : {},
     ...title ? { scriptTitle: title, summary: title, summaryIsCode: false } : {},
     toolCall: base.toolCall && { ...base.toolCall, outputOffset: attached?.offset ?? null, images: projectTimelineImages(attached?.images),
       startedAt: isTerminalPhase(first.phase) ? null : first.timestamp, endedAt: isTerminalPhase(last.phase) ? last.timestamp : null },
     ...attached ? { toolOutput: attached.tool!.output, toolOutputLines: attached.tool!.outputLines, toolOutputBytes: attached.tool!.outputBytes,
-      toolExitCode: attached.tool!.exitCode ?? base.toolExitCode, toolSandbox: attached.tool!.sandbox ?? base.toolSandbox,
-      toolFields: [...(base.toolFields ?? []), { path: "content", text: attached.text ?? "", truncated: attached.textTruncated || attached.bodyOmitted }] } : {} };
+      toolExitCode: exitCode, toolSandbox: attached.tool!.sandbox ?? base.toolSandbox, toolFields } : {},
+    toolDenial };
   folded.set(last, { first, output, scriptCalls, scriptRun, item });
   return item;
+}
+
+// Reads a permission denial from a failed tool call that never ran (no exit code), preferring full text over bounded previews.
+function toolDenialOf(phase: string | undefined, exitCode: number | null | undefined, fields: TimelineItem["toolFields"],
+  ...texts: Array<string | null | undefined>): ToolDenial | undefined {
+  if (phase !== "failed" || exitCode != null) return undefined;
+  const field = (path: string) => fields?.find(candidate => candidate.path === path)?.text;
+  for (const candidate of [...texts, field("content"), field("error.message"), field("result.content"), field("output"), field("result")]) {
+    const denial = readToolDenial(candidate);
+    if (denial) return denial;
+  }
+  return undefined;
 }
 
 // The records of the runs of scripts by the id of each run, for the cards of their results.
@@ -773,6 +795,8 @@ function toTimelineItem(entry: HistoryEntry, streaming: boolean): TimelineItem {
     toolChanges: entry.tool?.added != null && entry.tool.removed != null ? { added: entry.tool.added, removed: entry.tool.removed } : undefined,
     toolExitCode: entry.tool?.exitCode,
     toolSandbox: entry.tool?.sandbox,
+    toolDenial: category === "tool" ? toolDenialOf(entry.eventType === "activity" ? entry.phase?.toLowerCase() : undefined,
+      entry.tool?.exitCode, entry.tool?.fields, markdown, entry.tool?.output) : undefined,
     toolApp: entry.tool?.app ? { server: entry.tool.app } : undefined,
     delegated: delegated ? true : undefined,
     jobResult: job ?? undefined,

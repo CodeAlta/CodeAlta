@@ -13,7 +13,7 @@ import type { TimelineEntryType } from "../timelineEmphasis/timelineEmphasis";
 import type { TimelineGroup } from "../toolGroups";
 import { McpAppSlot } from "../mcpApps/McpAppView";
 import { WorkflowBlock } from "../workflows/WorkflowBlock";
-import { activityCalls, activityDuration, activityPromptOffset, activitySummary, activityViews, activityWorkflows, type ActivityStep, type ActivityStepState } from "./activityFold";
+import { activityCalls, activityDenials, activityDuration, activityPromptOffset, activitySummary, activityViews, activityWorkflows, type ActivityDenial, type ActivityStep, type ActivityStepState } from "./activityFold";
 
 /** What every group of the timeline is rendered with, whatever block holds it. */
 export type TimelineGroupContext = Omit<TimelineGroupProps, "group" | "entryType">;
@@ -101,7 +101,8 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
   const backgroundCalls = useContext(BackgroundCallsContext);
   const summary = activitySummary(groups, backgroundCalls);
   // The pane of a tab nobody sees has no clock.
-  const now = useNow(live && useContext(PaneObservingContext));
+  const observing = useContext(PaneObservingContext);
+  const now = useNow(live && observing);
   const bodyId = useId();
   const duration = activityDuration((live ? Math.max(now, summary.endedAt) : summary.endedAt) - summary.startedAt);
   const state = live ? "running" : summary.failed > 0 ? "failed" : "done";
@@ -111,6 +112,7 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
     [expanded, images, groups, context.readImages]);
   const views = useMemo(() => activityViews(groups), [groups]);
   const workflows = useMemo(() => activityWorkflows(groups), [groups]);
+  const denials = useMemo(() => expanded ? [] : activityDenials(groups), [expanded, groups]);
   const calls = useMemo(() => activityCalls(groups), [groups]);
   const foldedPromptOffset = useMemo(() => expanded ? null : activityPromptOffset(groups), [expanded, groups]);
   const { canInspect, onOpenTool } = context;
@@ -120,6 +122,13 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
     if (context.canInspect() && step.item.toolCall) context.onOpenTool(step.rowKey, origin);
     else onToggle(groups, true);
   };
+  const openDenial = (entry: ActivityDenial, origin: HTMLButtonElement) => {
+    if (context.canInspect() && entry.item.toolCall) context.onOpenTool(entry.rowKey, origin);
+    else onToggle(groups, true);
+  };
+  const denialLabel = (entry: ActivityDenial) => entry.denial.by === "user"
+    ? t(entry.denial.outsideSandbox ? "You denied {tool} outside the sandbox" : "You denied {tool}", { tool: entry.title })
+    : t("Blocked {tool} outside the sandbox", { tool: entry.title });
   // Its calls, by which a task in the background goes to the place of the call that started it, even folded.
   return <div className="timeline-activity" role="group" data-state={state} data-expanded={expanded} data-tool-calls={calls || undefined}
     data-prompt-offset={foldedPromptOffset ?? undefined} aria-label={t("Activity")}>
@@ -151,6 +160,22 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
         </button>
       </li>)}
     </ol>}
+    {/* Denied tool calls and what the user typed with them stay visible under the folded line, while running and after. */}
+    {!expanded && denials.length > 0 && <div className="timeline-activity-denials" role="group" aria-label={t("Denied tool calls")}>
+      {denials.map(entry => <div key={entry.rowKey} className="timeline-denial-card" data-by={entry.denial.by}
+        data-outside-sandbox={entry.denial.outsideSandbox ? "true" : undefined}
+        data-has-feedback={entry.denial.feedback ? "true" : undefined}>
+        <button type="button" className="timeline-denial-header" aria-haspopup={entry.item.toolCall ? "dialog" : undefined}
+          onClick={event => openDenial(entry, event.currentTarget)}>
+          <AppIcon name={entry.denial.by === "user" ? "user" : "warning"} size={13} className="timeline-denial-icon" />
+          <span className="timeline-denial-label">{denialLabel(entry)}</span>
+          {entry.detail && (entry.detailIsCode
+            ? <code className="timeline-denial-detail">{commandPreview(entry.detail)}</code>
+            : <span className="timeline-denial-detail">{commandPreview(entry.detail)}</span>)}
+        </button>
+        {entry.denial.feedback && <p className="timeline-denial-feedback">{entry.denial.feedback}</p>}
+      </div>)}
+    </div>}
     {strip && strip.images.length > 0 && <div className="timeline-activity-images" role="group" aria-label={t("{count} image(s) read", { count: strip.images.length })}>
       <TimelineImages images={strip.images} source={strip.source} />
     </div>}

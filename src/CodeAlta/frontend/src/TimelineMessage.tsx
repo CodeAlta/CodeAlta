@@ -252,8 +252,12 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
     ? commandPreview(excerpt) : null;
   const toolOutput = live?.last || item.toolOutput;
   const sandboxNote = toolTile ? readSandboxNote(item.toolSandbox) : null;
+  const denial = toolTile ? item.toolDenial : undefined;
   const outcome = ({ completed: "Completed", failed: "Failed", canceled: "Canceled", requested: "Pending",
     started: "Running", progressed: "Running", selected: "Running", deselected: "Completed" } as Record<string, "Completed" | "Failed" | "Canceled" | "Pending" | "Running">)[item.toolPhase ?? ""];
+  const outcomeLabel = denial
+    ? (denial.outsideSandbox ? (denial.by === "user" ? "Denied outside the sandbox" : "Blocked outside the sandbox") : "Denied")
+    : background ? backgroundOutcome[background] : outcome;
   // Categories below have fixed UI titles in toTimelineItem; tool/provider names do not.
   const title = item.category === "file" ? t("Modified files") : item.category === "image" ? t("Image read") : item.category === "user" ? userTitle(item, t) : item.category === "plan" ? t("Plan")
     : item.category === "assistant" ? t("Assistant") : item.category === "notes" ? t("Notes") : item.category === "error" ? t("Error")
@@ -294,7 +298,7 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
       if (clickableTile && hasDetails && toolTrigger.current && !event.defaultPrevented
         && !(event.target as HTMLElement).closest("button, a, dialog, input, textarea") && !window.getSelection()?.toString()) openDetails(toolTrigger.current);
     }}
-    data-tool-phase={job?.phase ?? item.toolPhase} data-tool-background={background} data-delegated={item.delegated ? "true" : undefined} data-not-sent={item.notSent ? "true" : undefined} data-job-result={job ? job.succeeded ? "succeeded" : "ended" : undefined} data-persisted-message={item.category === "user" || item.category === "assistant" ? "true" : undefined}
+    data-tool-phase={job?.phase ?? item.toolPhase} data-tool-background={background} data-tool-denied={denial ? denial.by : undefined} data-delegated={item.delegated ? "true" : undefined} data-not-sent={item.notSent ? "true" : undefined} data-job-result={job ? job.succeeded ? "succeeded" : "ended" : undefined} data-persisted-message={item.category === "user" || item.category === "assistant" ? "true" : undefined}
     // The call, by which a task in the background goes to the tile of the call that started it.
     data-tool-call={item.category === "tool" ? item.toolCall?.activityId : undefined}>
     <div className="avatar"><AppIcon name={item.icon} size={17} /></div>
@@ -345,7 +349,7 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
         : <div className="tool-argument-preview">{commandPreview(item.summary)}</div>)}
       {toolTile && <div className="tool-result-summary">
         {job && <span className="tool-outcome job-result-outcome" title={job.result}>{job.result}</span>}
-        {outcome && <span className="tool-outcome">{t(background ? backgroundOutcome[background] : outcome)}</span>}
+        {outcomeLabel && <span className="tool-outcome">{t(outcomeLabel)}</span>}
         {!!item.toolExitCode && <span className="tool-exit-code">{t("Exit code {code}", { code: item.toolExitCode })}</span>}
         {/* The command ran outside the sandbox of the session, or its sandbox blocked something: its note says what. */}
         {sandboxNote && <span className="tool-sandbox-mark" data-outside={sandboxNote.outside || undefined} title={sandboxNote.text}>
@@ -353,10 +357,14 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
           {t(sandboxNote.outside ? "Outside the sandbox" : "Sandbox {profile}", { profile: sandboxNote.profile })}</span>}
         {item.toolChanges && <span className="file-counts tool-changes" title={t("Lines added and removed by this call")}><b>+{item.toolChanges.added}</b> <em>−{item.toolChanges.removed}</em></span>}
         {live && live.total > 0 ? <span className="tool-output-stats">{live.lines}L · {formatSize(live.total)}</span>
-          : item.toolOutputBytes != null && item.toolOutputLines != null && <span className="tool-output-stats">{item.toolOutputLines}L · {(item.toolOutputBytes / 1024).toFixed(1)} KB</span>}
-        {toolOutput && <span className="tool-result-preview" title={toolOutput.slice(0, 512)}>{commandPreview(toolOutput)}</span>}
+          : !denial && item.toolOutputBytes != null && item.toolOutputLines != null && <span className="tool-output-stats">{item.toolOutputLines}L · {(item.toolOutputBytes / 1024).toFixed(1)} KB</span>}
+        {toolOutput && !denial && <span className="tool-result-preview" title={toolOutput.slice(0, 512)}>{commandPreview(toolOutput)}</span>}
         {/* A call of alta memory: what it saved or read is in Settings > Memory. */}
         {isMemoryCommand(item.title, item.summary) && <MemorySettingsLink label={t("Memory")} title={t("Open Memory in Settings")} />}
+      </div>}
+      {denial?.feedback && <div className="tool-denial-reply">
+        <AppIcon name="user" size={12} className="tool-denial-reply-icon" />
+        <p className="tool-denial-reply-text">{denial.feedback}</p>
       </div>}
       {toolTile && item.scriptRun && !workflowBlock && <ScriptRunView run={item.scriptRun} title={item.scriptTitle ?? null} />}
       {toolTile && item.scriptCalls && !workflowBlock && <ScriptCalls calls={item.scriptCalls} />}

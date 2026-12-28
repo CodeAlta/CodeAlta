@@ -80,6 +80,10 @@ export function SettingsPage({ className, label, group, title, description, acti
   actions?: ReactNode; notice: SettingsNotice | null; loading: boolean; busy: boolean; onReload: () => void; children: ReactNode;
 }) {
   const { t } = useShellLanguage();
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (notice && notice.intent !== "success") noticeRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [notice]);
   const shown = (value: MessageKey | PlainText) => typeof value === "string" ? t(value) : value.text;
   return <main className={`configuration-page settings-editor${className ? ` ${className}` : ""}`} aria-label={label}>
     <header className="page-heading settings-editor-heading">
@@ -91,7 +95,13 @@ export function SettingsPage({ className, label, group, title, description, acti
       </div>
     </header>
     {notice && <Callout intent={notice.intent} compact role={notice.intent === "success" ? "status" : "alert"}>
-      {t(notice.key, notice.values)}{notice.detail && <div className="config-editor-diagnostic">{notice.detail}</div>}</Callout>}
+      <div ref={noticeRef} className="settings-notice-body">
+        <div className="settings-notice-text">
+          {t(notice.key, notice.values)}{notice.detail && <div className="config-editor-diagnostic">{notice.detail}</div>}
+        </div>
+        {notice.action && <Button size="small" className="settings-notice-action" disabled={busy || notice.action.disabled} onClick={notice.action.onClick}>{t(notice.action.label)}</Button>}
+      </div>
+    </Callout>}
     {children}
   </main>;
 }

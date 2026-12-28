@@ -39,3 +39,14 @@ test("a plugin provider offers Duplicate in the footer", { skip: !edge, timeout:
     assert.deepEqual(await page.evaluate<string[]>(`pluginSettingsFixture.duplicated`), ["copilot"]);
   }, options);
 });
+
+test("the panel of a plugin provider has no Account or Command row when its plugin has neither", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const rows = `document.querySelectorAll('.plugin-provider-sign-in, .plugin-provider-command').length`;
+    await page.until(`!!document.querySelector('.plugin-provider-command code')`, "the provider that signs in and runs a command");
+    assert.equal(await page.evaluate(rows), 2);
+    await page.click('[data-provider-key="keyonly"]');
+    await page.until(`document.querySelector('.plugin-provider-panel') && ${rows} === 0`, "the panel without the two rows");
+    assert.doesNotMatch(String(await page.evaluate(`document.querySelector('.plugin-provider-panel').textContent`)), /Sign in/);
+  }, options);
+});

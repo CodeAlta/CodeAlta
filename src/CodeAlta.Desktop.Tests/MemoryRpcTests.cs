@@ -4,6 +4,7 @@ using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Memory;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Desktop.Ui;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 
@@ -246,6 +247,93 @@ public sealed class MemoryRpcTests
             AgentActivityKind.ToolCall, AgentActivityPhase.Started, "act-fetch", null, "webget", null);
         Assert.IsTrue(SessionRuntimeService.IsUntrustedExternalActivity(fetchEvent, desktopUiActive: true),
             "webget must still taint even when Desktop UI tools are active.");
+    }
+
+    [TestMethod]
+    public async Task RejectPending_SucceedsWhenUiSessionIsIdle_AndBlocksWithSessionNameAndReleaseWhenRunning()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var project = await f.Host.ProjectCatalog.UpsertFromPathAsync(f.Host.CurrentProject!.ProjectPath);
+
+        // Seed two pending memories (simulating a tainted session save waiting in pending/).
+        var session = await f.Host.Commands.CreateDraftSessionAsync(
+            project, Provider, "Tainted helper", null, null, SpaceDescriptor.DefaultId, null, null, null, null, null, null, memoryMode: "read_write");
+        await f.Host.RuntimeService.MarkSessionMemoryTaintedAsync(session.SessionId, CancellationToken.None);
+        var taintedPrincipal = await f.Host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, project, CancellationToken.None);
+        var pending1 = await f.Host.RuntimeService.MemoryStore.SaveAsync(taintedPrincipal, new MemorySaveRequest(
+            MemoryScope.Project, null, MemoryType.Feedback, "idle-reject-target", "Should be rejectable while UI session is idle.", "Body 1."), cancellationToken: CancellationToken.None);
+        var pending2 = await f.Host.RuntimeService.MemoryStore.SaveAsync(taintedPrincipal, new MemorySaveRequest(
+            MemoryScope.Project, null, MemoryType.Feedback, "active-reject-target", "Blocked while UI session runs, succeeds after release.", "Body 2."), cancellationToken: CancellationToken.None);
+        Assert.IsTrue(pending1.Succeeded && pending1.IsPending);
+        Assert.IsTrue(pending2.Succeeded && pending2.IsPending);
+
+        var uiSessionRunning = false;
+        var uiSessions = new DesktopUiSessions
+        {
+            SessionRunning = id => (Volatile.Read(ref uiSessionRunning), id == "ui-sess-1" ? "Inspect Memory UI" : null),
+        };
+        uiSessions.Set("ui-sess-1", active: true);
+
+        var guardedService = new MemoryService(
+            f.Host,
+            Epoch,
+            () => [.. uiSessions.GetBlockingSessions().Select(static s => new MemoryUiAutomationBlocker(s.SessionId, s.Title))],
+            uiSessions.TryReleaseAll);
+
+        // 1. Idle session that activated UI tools hours ago does NOT block RejectPendingAsync.
+        var idleReject = await guardedService.RejectPendingAsync(
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "project", pending1.Record!.Id), CancellationToken.None);
+        Assert.AreEqual("ok", idleReject.Status, idleReject.ErrorMessage);
+
+        // 2. Actively running session with UI tools DOES block and names the session in ErrorMessage.
+        Volatile.Write(ref uiSessionRunning, true);
+        var blockedSingle = await guardedService.RejectPendingAsync(
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "project", pending2.Record!.Id), CancellationToken.None);
+        Assert.AreEqual("ui_automation_active", blockedSingle.Status);
+        StringAssert.Contains(blockedSingle.ErrorMessage!, "Inspect Memory UI");
+
+        var blockedBatch = await guardedService.RejectPendingBatchAsync(
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, [new("project", pending2.Record!.Id)]), CancellationToken.None);
+        Assert.AreEqual("ui_automation_active", blockedBatch.Status);
+        StringAssert.Contains(blockedBatch.ErrorMessage!, "Inspect Memory UI");
+
+        // 3. While a UI tool call is in flight, ReleaseUiAutomation itself is refused so the agent cannot release itself mid-call.
+        using (uiSessions.BeginToolCall("ui-sess-1"))
+        {
+            var refusedRelease = guardedService.ReleaseUiAutomation(new(Epoch));
+            Assert.AreEqual("ui_automation_active", refusedRelease.Status);
+            Assert.AreEqual(0, refusedRelease.ReleasedCount);
+            StringAssert.Contains(refusedRelease.ErrorMessage!, "Inspect Memory UI");
+            Assert.IsTrue(uiSessions.IsActive("ui-sess-1"));
+        }
+
+        // 4. Between tool calls (session still running/thinking), ReleaseUiAutomation succeeds and unblocks memory actions immediately.
+        var released = guardedService.ReleaseUiAutomation(new(Epoch));
+        Assert.AreEqual("ok", released.Status);
+        Assert.AreEqual(1, released.ReleasedCount);
+        Assert.IsFalse(uiSessions.IsActive("ui-sess-1"));
+
+        var afterRelease = await guardedService.RejectPendingBatchAsync(
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, [new("project", pending2.Record!.Id)]), CancellationToken.None);
+        Assert.AreEqual("ok", afterRelease.Status, afterRelease.ErrorMessage);
+        Assert.AreEqual(1, afterRelease.SucceededCount);
+    }
+
+    [TestMethod]
+    public void FormatUiAutomationBlockedMessage_FormatsSingleMultipleUntitledAndAnonymousBlockers()
+    {
+        Assert.AreEqual(
+            "Session \"Fix CSS\" is driving this window with UI tools.",
+            MemoryService.FormatUiAutomationBlockedMessage([new("s1", "Fix CSS")]));
+        Assert.AreEqual(
+            "Session s1 is driving this window with UI tools.",
+            MemoryService.FormatUiAutomationBlockedMessage([new("s1", null)]));
+        Assert.AreEqual(
+            "Sessions \"Fix CSS\", \"Check Logs\" are driving this window with UI tools.",
+            MemoryService.FormatUiAutomationBlockedMessage([new("s1", "Fix CSS"), new("s2", "Check Logs")]));
+        Assert.AreEqual(
+            "Person-only memory actions are blocked while an agent is driving this window.",
+            MemoryService.FormatUiAutomationBlockedMessage([new("", null)]));
     }
 
     private sealed class Fixture : IAsyncDisposable

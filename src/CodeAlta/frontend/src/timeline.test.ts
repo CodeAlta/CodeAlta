@@ -205,6 +205,25 @@ test("the records of a tool call make one row, with what its details and its liv
   // A file change is no tool call, and a live row has no record yet.
   assert.equal(buildTimelineItems([entry({ ...base, kind: "FileChange", phase: "Completed" })])[0].toolCall, undefined);
   assert.equal(buildTimelineItems([entry({ ...base, offset: JSON.stringify(["provider", "run", "call"]), phase: "Started" })])[0].toolCall!.offset, null);
+
+  // A denied tool call extracts the full user reply from the error record even when the 160-char output preview truncates it.
+  const longReply = "you should already have access to api.github.com — " + "check the allowlist ".repeat(10) + "at the end";
+  const denialError = `shell_command did not run: the user did not allow it to run outside the sandbox. The user said: ${longReply}`;
+  const deniedActivity = entry({ ...base, offset: "50", phase: "Failed", activityId: "denied-call", text: denialError });
+  const deniedOutput = entry({ offset: "60", kind: "ToolOutput", parentActivityId: "denied-call", text: denialError,
+    tool: { primary: null, isCommand: false, output: denialError.slice(0, 160) + "…", outputLines: 1, outputBytes: denialError.length, fields: [], added: null, removed: null, exitCode: null, app: null, sandbox: null } });
+  const [denied] = buildTimelineItems([entry({ ...base, offset: "45", phase: "Started", activityId: "denied-call" }), deniedActivity, deniedOutput]);
+  assert.deepEqual(denied.toolDenial, { by: "user", outsideSandbox: true, feedback: longReply });
+
+  // When only the attached ToolOutput holds the denial text, it is still extracted cleanly.
+  const outputOnly = buildTimelineItems([entry({ ...base, offset: "70", phase: "Failed", activityId: "denied-out", text: null }),
+    entry({ ...deniedOutput, offset: "75", parentActivityId: "denied-out" })])[0];
+  assert.deepEqual(outputOnly.toolDenial, { by: "user", outsideSandbox: true, feedback: longReply });
+
+  // A failed command with an exit code ran and must not be classified as denied even if its output quotes denial text.
+  const ranAndFailed = buildTimelineItems([entry({ ...base, offset: "80", phase: "Failed", activityId: "ran-call", text: "The user denied this action in CodeAlta. The user said: test" }),
+    entry({ ...output, offset: "85", parentActivityId: "ran-call" })])[0];
+  assert.equal(ranAndFailed.toolDenial, undefined);
 });
 
 test("the copy of a card is its Markdown, without the JSON record of the event", () => {

@@ -10,13 +10,14 @@ public sealed partial class MobileServerTests
     {
         const string Task = "2026-11-08-fix-the-parser-p53b";
         await using var fixture = await Fixture.StartAsync(scope: new FakeSpaces("personal"));
-        JsonObject Record(string projectId) => new()
+        JsonObject Record(string projectId, string id = Task, string status = "pending") => new()
         {
-            ["type"] = "alta.task", ["id"] = Task, ["shortId"] = "p53b", ["projectId"] = projectId, ["title"] = "Fix the parser", ["kind"] = "problem", ["status"] = "pending",
-            ["file"] = $".alta/tasks/{Task}.md", ["markdown"] = "## Why",
+            ["type"] = "alta.task", ["id"] = id, ["shortId"] = id[^4..], ["projectId"] = projectId, ["title"] = "Fix the parser", ["kind"] = "problem", ["status"] = status,
+            ["file"] = $".alta/tasks/{id}.md", ["markdown"] = "## Why",
         };
+        const string DoneTask = "2026-10-01-done-task-d1e2";
         fixture.Alta.Answer("project list --detailed --space personal", FakeAlta.Project("p1", "Parser", "C:\\code\\parser", "personal"))
-            .Answer("task list --project p1", Record("p1"))
+            .Answer("task list --project p1", Record("p1"), Record("p1", DoneTask, "done"))
             .Answer($"task show {Task} --project p1", Record("p1"))
             // What alta would give for a project of another space, were it asked.
             .Answer($"task show {Task} --project p2", Record("p2"))
@@ -31,6 +32,12 @@ public sealed partial class MobileServerTests
         await fixture.SignInAsync();
         var list = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/work?project=p1&project=p2"))!;
         CollectionAssert.AreEqual(new[] { Task }, list["items"]!.AsArray().Select(static item => (string?)item!["id"]).ToArray());
+        Assert.AreEqual((1, 0, 0, 1), ((int)list["counts"]!["todo"]!, (int)list["counts"]!["running"]!, (int)list["counts"]!["later"]!, (int)list["counts"]!["closed"]!));
+        var closedList = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/work?project=p1&status=closed"))!;
+        CollectionAssert.AreEqual(new[] { DoneTask }, closedList["items"]!.AsArray().Select(static item => (string?)item!["id"]).ToArray());
+        Assert.AreEqual((1, 0, 0, 1), ((int)closedList["counts"]!["todo"]!, (int)closedList["counts"]!["running"]!, (int)closedList["counts"]!["later"]!, (int)closedList["counts"]!["closed"]!));
+        using var invalidStatus = await fixture.Client.GetAsync("/api/work?status=bogus");
+        Assert.AreEqual(HttpStatusCode.BadRequest, invalidStatus.StatusCode);
         var item = JsonNode.Parse(await fixture.Client.GetStringAsync($"/api/work/p1/task/{Task}"))!;
         Assert.AreEqual(("Fix the parser", "## Why"), ((string?)item["item"]!["title"], (string?)item["markdown"]));
 

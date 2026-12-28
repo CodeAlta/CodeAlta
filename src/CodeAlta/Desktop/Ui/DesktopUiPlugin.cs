@@ -9,6 +9,9 @@ using Command = XenoAtom.CommandLine.Command;
 
 namespace CodeAlta.Desktop.Ui;
 
+/// <summary>A session currently blocking person-only Desktop actions because it is actively driving UI tools.</summary>
+internal sealed record DesktopUiBlockingSession(string SessionId, string? Title);
+
 /// <summary>
 /// The sessions that turned the UI tools on, and where each of them works.
 /// </summary>
@@ -20,6 +23,9 @@ internal sealed class DesktopUiSessions
 {
     private readonly Lock _gate = new();
     private readonly HashSet<string> _active = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _revoked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _inFlightBySession = new(StringComparer.Ordinal);
+    private int _anonymousInFlight;
     private Func<string, CancellationToken, ValueTask<string?>>? _workFolder;
 
     /// <summary>
@@ -86,10 +92,85 @@ internal sealed class DesktopUiSessions
         set => Volatile.Write(ref _confidentialOrTainted, value);
     }
 
-    /// <summary>Whether any agent session currently holds active Desktop UI automation tools.</summary>
-    internal bool HasActiveUiSession
+    private Func<string, (bool Running, string? Title)>? _sessionRunning;
+
+    /// <summary>
+    /// Gets or sets what reports whether a session is actively executing right now and its current title.
+    /// Null until the host that knows the sessions exists; when null, any session with UI tools activated is
+    /// conservatively treated as running.
+    /// </summary>
+    internal Func<string, (bool Running, string? Title)>? SessionRunning
     {
-        get { lock (_gate) return _active.Count > 0; }
+        get => Volatile.Read(ref _sessionRunning);
+        set => Volatile.Write(ref _sessionRunning, value);
+    }
+
+    /// <summary>Whether any Desktop UI tool call is currently executing in flight.</summary>
+    internal bool HasInFlightToolCall
+    {
+        get { lock (_gate) return _anonymousInFlight > 0 || _inFlightBySession.Count > 0; }
+    }
+
+    /// <summary>
+    /// Whether any agent session is currently actively driving Desktop UI automation (either holding UI tools while
+    /// actively running, or currently executing a UI tool call).
+    /// </summary>
+    internal bool HasActiveUiSession => GetBlockingSessions().Count > 0;
+
+    /// <summary>
+    /// Returns the sessions that are currently actively driving Desktop UI automation. Idle sessions that activated
+    /// UI tools in an earlier turn keep their tools for later turns without blocking person-only actions.
+    /// </summary>
+    internal IReadOnlyList<DesktopUiBlockingSession> GetBlockingSessions()
+    {
+        string[] activeIds;
+        string[] inFlightIds;
+        bool hasAnonymousInFlight;
+        lock (_gate)
+        {
+            activeIds = _active.Count > 0 ? [.. _active] : [];
+            inFlightIds = _inFlightBySession.Count > 0 ? [.. _inFlightBySession.Keys] : [];
+            hasAnonymousInFlight = _anonymousInFlight > 0;
+        }
+
+        if (activeIds.Length == 0 && inFlightIds.Length == 0 && !hasAnonymousInFlight) return [];
+
+        var sessionRunning = SessionRunning;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<DesktopUiBlockingSession>();
+
+        foreach (var sessionId in inFlightIds)
+        {
+            if (!seen.Add(sessionId)) continue;
+            var title = sessionRunning is not null ? sessionRunning(sessionId).Title : null;
+            result.Add(new DesktopUiBlockingSession(sessionId, title));
+        }
+
+        foreach (var sessionId in activeIds)
+        {
+            if (seen.Contains(sessionId)) continue;
+            if (sessionRunning is null)
+            {
+                seen.Add(sessionId);
+                result.Add(new DesktopUiBlockingSession(sessionId, null));
+            }
+            else
+            {
+                var (running, title) = sessionRunning(sessionId);
+                if (running)
+                {
+                    seen.Add(sessionId);
+                    result.Add(new DesktopUiBlockingSession(sessionId, title));
+                }
+            }
+        }
+
+        if (hasAnonymousInFlight && result.Count == 0)
+        {
+            result.Add(new DesktopUiBlockingSession(string.Empty, null));
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -130,12 +211,111 @@ internal sealed class DesktopUiSessions
         lock (_gate) return _active.Contains(sessionId);
     }
 
+    /// <summary>Whether a session's UI tools were explicitly deactivated or released and must refuse calls in the running turn.</summary>
+    internal bool IsRevoked(string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return false;
+        lock (_gate) return _revoked.Contains(sessionId);
+    }
+
     /// <summary>Gives a session the tools, or takes them back.</summary>
     /// <returns>Whether this changed anything.</returns>
     internal bool Set(string sessionId, bool active)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        lock (_gate) return active ? _active.Add(sessionId) : _active.Remove(sessionId);
+        lock (_gate)
+        {
+            if (active)
+            {
+                _revoked.Remove(sessionId);
+                return _active.Add(sessionId);
+            }
+
+            var removed = _active.Remove(sessionId);
+            if (removed) _revoked.Add(sessionId);
+            return removed;
+        }
+    }
+
+    /// <summary>
+    /// Atomically releases Desktop UI tools from all sessions unless a UI tool call is currently executing in flight,
+    /// so an agent running <c>click</c> or <c>evaluate_script</c> cannot release its own UI tools during the call.
+    /// </summary>
+    /// <param name="releasedCount">The number of sessions whose UI tools were released when this returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> if released; <see langword="false"/> if refused because a UI tool call is in flight.</returns>
+    internal bool TryReleaseAll(out int releasedCount)
+    {
+        lock (_gate)
+        {
+            if (_anonymousInFlight > 0 || _inFlightBySession.Count > 0)
+            {
+                releasedCount = 0;
+                return false;
+            }
+
+            releasedCount = _active.Count;
+            foreach (var sessionId in _active) _revoked.Add(sessionId);
+            _active.Clear();
+            return true;
+        }
+    }
+
+    /// <summary>Removes all tracking state for a deleted session.</summary>
+    internal void Forget(string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+        lock (_gate)
+        {
+            _active.Remove(sessionId);
+            _revoked.Remove(sessionId);
+        }
+    }
+
+    /// <summary>Marks an in-flight Desktop UI tool invocation so person-only actions stay blocked until it completes.</summary>
+    internal ToolCallScope BeginToolCall(string? sessionId)
+    {
+        var key = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId;
+        lock (_gate)
+        {
+            if (key is null)
+            {
+                _anonymousInFlight++;
+            }
+            else
+            {
+                _inFlightBySession.TryGetValue(key, out var count);
+                _inFlightBySession[key] = count + 1;
+            }
+        }
+
+        return new ToolCallScope(this, key);
+    }
+
+    private void EndToolCall(string? key)
+    {
+        lock (_gate)
+        {
+            if (key is null)
+            {
+                if (_anonymousInFlight > 0) _anonymousInFlight--;
+            }
+            else if (_inFlightBySession.TryGetValue(key, out var count))
+            {
+                if (count <= 1) _inFlightBySession.Remove(key);
+                else _inFlightBySession[key] = count - 1;
+            }
+        }
+    }
+
+    internal struct ToolCallScope(DesktopUiSessions owner, string? key) : IDisposable
+    {
+        private DesktopUiSessions? _owner = owner;
+
+        public void Dispose()
+        {
+            var owner = Interlocked.Exchange(ref _owner, null);
+            owner?.EndToolCall(key);
+        }
     }
 
     /// <summary>
@@ -193,6 +373,9 @@ internal sealed class DesktopUiPlugin : PluginBase
 
     /// <summary>Refusal message when a confidential or external-context-tainted session asks to drive the Desktop window.</summary>
     internal const string ConfidentialOrTaintedRefusal = "Confidential or external-context-tainted sessions cannot activate UI automation tools.";
+
+    /// <summary>Refusal message when a session invokes a UI tool after its UI tools were deactivated or released.</summary>
+    internal const string DeactivatedRefusal = "UI tools are no longer active for this session. Call `alta ui activate` if you need them again.";
 
     private readonly IDesktopUi _ui;
     private readonly DesktopUiSessions _sessions;
@@ -314,8 +497,11 @@ internal sealed class DesktopUiPlugin : PluginBase
             async (invocation, cancellationToken) =>
             {
                 // The mode and the tools of a session can change after it was given the tools.
+                if (sessions.IsRevoked(invocation.SessionId))
+                    return new AgentToolResult(false, [new AgentToolResultItem.Text(DeactivatedRefusal)], DeactivatedRefusal);
                 if (await sessions.RefusalAsync(invocation.SessionId, cancellationToken).ConfigureAwait(false) is { } refusal)
                     return new AgentToolResult(false, [new AgentToolResultItem.Text(refusal)], refusal);
+                using var activeCall = sessions.BeginToolCall(invocation.SessionId);
                 var files = await sessions.FilesAsync(ui, invocation.SessionId, projectPath, cancellationToken).ConfigureAwait(false);
                 var result = await ui.CallAsync(tool.Name, invocation.Arguments, files, cancellationToken).ConfigureAwait(false);
                 return new AgentToolResult(
@@ -393,7 +579,7 @@ internal sealed class DesktopUiPlugin : PluginBase
                 correlationId = context.CorrelationId,
                 active = false,
                 changed,
-                note = "The tools of the running turn stay until it ends; the next runs of this session do not have them.",
+                note = "The tools of the running turn stay until it ends, and answer that the UI tools are off; the next runs of this session do not have them.",
             });
             return ValueTask.FromResult(0);
         });

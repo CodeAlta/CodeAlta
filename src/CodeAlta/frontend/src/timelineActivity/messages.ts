@@ -26,4 +26,36 @@ export const timelineActivityMessages = {
   "{count} background job(s)": ["{count} trabajos en segundo plano", "{count} tâche(s) en arrière-plan", "{count} Hintergrundauftrag/-aufträge", "{count} 件のバックグラウンドジョブ", "{count} 个后台作业"],
   "{count} thought(s)": ["{count} razonamientos", "{count} réflexion(s)", "{count} Überlegung(en)", "{count} 件の推論", "{count} 段推理"],
   "Latest steps": ["Últimos pasos", "Dernières étapes", "Letzte Schritte", "最新の手順", "最新步骤"],
+  "Denied tool calls": ["Llamadas a herramientas denegadas", "Appels d’outils refusés", "Abgelehnte Werkzeugaufrufe", "拒否されたツール呼び出し", "已拒绝的工具调用"],
+  "You denied {tool} outside the sandbox": [
+    "Denegaste {tool} fuera del sandbox",
+    "Vous avez refusé {tool} hors du bac à sable",
+    "Sie haben {tool} außerhalb der Sandbox abgelehnt",
+    "サンドボックス外での {tool} を拒否しました",
+    "你拒绝了在沙箱外运行 {tool}"],
+  "You denied {tool}": [
+    "Denegaste {tool}",
+    "Vous avez refusé {tool}",
+    "Sie haben {tool} abgelehnt",
+    "{tool} を拒否しました",
+    "你拒绝了 {tool}"],
+  "Blocked {tool} outside the sandbox": [
+    "{tool} bloqueado fuera del sandbox",
+    "{tool} bloqué hors du bac à sable",
+    "{tool} außerhalb der Sandbox blockiert",
+    "サンドボックス外での {tool} がブロックされました",
+    "已阻止在沙箱外运行 {tool}"],
+  "Denied": ["Denegado", "Refusé", "Abgelehnt", "拒否", "已拒绝"],
+  "Denied outside the sandbox": [
+    "Denegado fuera del sandbox",
+    "Refusé hors du bac à sable",
+    "Außerhalb der Sandbox abgelehnt",
+    "サンドボックス外で拒否",
+    "在沙箱外被拒绝"],
+  "Blocked outside the sandbox": [
+    "Bloqueado fuera del sandbox",
+    "Bloqué hors du bac à sable",
+    "Außerhalb der Sandbox blockiert",
+    "サンドボックス外でブロック",
+    "在沙箱外被阻止"],
 } as const;

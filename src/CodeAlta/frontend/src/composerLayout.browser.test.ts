@@ -121,3 +121,59 @@ test("the prompt gives back the room of what showed in it for a while", { skip: 
     assert.deepEqual(exceptions, []);
   });
 });
+
+// At fractional DPI scaling (150%, where 1px borders snap to 0.667px), dragging the splitter down and showing a
+// sibling strip above the prompt clamps the composer to its minimum height without 1px oscillation or scrollbar
+// flicker (#723).
+test("the composer stays steady without a flickering scrollbar at 150% DPI when clamped at its minimum height", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  await withSessionWindow({ settingsFixtureOwned: "true" }, async ({ command, evaluate, until, session, exceptions }) => {
+    const workspace = `[...document.querySelectorAll('.session-dock .session-workspace')].find(view => view.querySelector('.session-timeline-area')?.offsetParent && !view.closest('.flexlayout__tab[style*="display: none"]'))`;
+    const part = (selector: string) => `${workspace}?.querySelector(${JSON.stringify(selector)})`;
+    await until(`${session("one")}?.getAttribute('aria-pressed')==='true' && !!${part(".prompt-surface #session-prompt")}`, "the session that is shown, with its prompt");
+    const frames = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => resolve(true), 50))))");
+
+    // Drag the splitter down so the composer carries a small preferred height before a queue strip appears.
+    await frames();
+    const splitter = await evaluate(`(() => { const box = ${part(".composer-splitter")}.getBoundingClientRect(); return { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 }; })()`) as { x: number; y: number };
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: splitter.x, y: splitter.y, button: "none", buttons: 0 });
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", x: splitter.x, y: splitter.y, button: "left", buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 6; step++) await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: splitter.x, y: splitter.y + step * 40, button: "left", buttons: 1 });
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: splitter.x, y: splitter.y + 240, button: "left", buttons: 0, clickCount: 1 });
+    await frames();
+
+    // Show a queued-prompt strip above the prompt so the preferred height is clamped up to the new minimum.
+    await evaluate(`(() => {
+      const region = ${part(".composer-region")};
+      const strip = document.createElement("section");
+      strip.className = "composer-queue-strip";
+      strip.innerHTML = '<header class="composer-queue-header"><span class="composer-queue-summary"><span data-kind="Queue">1 queued</span></span><button class="bp6-button bp6-minimal bp6-small composer-queue-clear"><span class="bp6-button-text">Clear queue</span></button></header><ol class="composer-queue-list"><li class="composer-queue-row" data-kind="Queue" data-state="waiting"><span class="composer-queue-mark"><span class="composer-queue-position">1</span></span><span class="composer-queue-preview">queued prompt</span></li></ol>';
+      region.insertBefore(strip, ${part(".prompt-surface")});
+    })()`);
+    await frames();
+
+    type FrameSample = { height: string; surfaceMin: string; scrollbar: number; scroll: number; client: number };
+    const samples = await evaluate(`new Promise(resolve => {
+      const out = [];
+      let count = 0;
+      const tick = () => {
+        const region = ${part(".composer-region")};
+        out.push({
+          height: region.style.height,
+          surfaceMin: region.style.getPropertyValue("--prompt-surface-min"),
+          scrollbar: region.offsetWidth - region.clientWidth,
+          scroll: region.scrollHeight,
+          client: region.clientHeight,
+        });
+        if (++count < 20) requestAnimationFrame(tick);
+        else resolve(out);
+      };
+      requestAnimationFrame(tick);
+    })`) as FrameSample[];
+
+    assert.deepEqual([...new Set(samples.map(sample => sample.scrollbar))], [0], `the composer region never shows a vertical scrollbar (${JSON.stringify(samples.slice(0, 6))})`);
+    assert.equal(new Set(samples.map(sample => sample.height)).size, 1, `the composer height stays constant (${JSON.stringify(samples.slice(0, 6))})`);
+    assert.equal(new Set(samples.map(sample => sample.surfaceMin)).size, 1, `the prompt surface minimum stays constant (${JSON.stringify(samples.slice(0, 6))})`);
+    assert.ok(samples.every(sample => sample.scroll <= sample.client), `the composer does not overflow (${JSON.stringify(samples.slice(0, 6))})`);
+    assert.deepEqual(exceptions, []);
+  }, undefined, { deviceScaleFactor: 1.5 });
+});

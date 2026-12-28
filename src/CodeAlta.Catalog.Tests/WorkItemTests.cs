@@ -303,11 +303,14 @@ public sealed class WorkItemTests
         Assert.IsTrue(items.SetTaskStatus(project, dismissed.Id, WorkTaskStatus.Pending));
         Assert.IsNull(items.GetTask(project, dismissed.Id)!.Closed);
 
-        // A file that does not say counts from its last write, and creating a task makes room first.
+        // A file that does not say is given today, whatever the time of the file: its days start now.
         var old = Path.Combine(WorkItemFiles.TasksDirectory(project.ProjectPath), "2026-11-01-old-done-bbbb.md");
         File.WriteAllText(old, WorkItemFiles.SerializeTask("Old", "gap", WorkTaskStatus.Done, "2026-11-01", null, "Body."));
-        File.SetLastWriteTime(old, new DateTime(2026, 11, 20));
-        Assert.IsNotNull(items.CreateTask(project, draft, null).Task);
+        File.SetLastWriteTime(old, new DateTime(2026, 11, 1));
+        Assert.IsNotNull(items.CreateTask(project, draft, null).Task, "Creating a task makes room first.");
+        Assert.AreEqual("2026-12-04", items.GetTask(project, "2026-11-01-old-done-bbbb")!.Closed);
+        time.Now = time.Now.AddDays(3);
+        items.ExpireClosedTasks(project, items.ListTasks(project));
         Assert.IsFalse(File.Exists(old));
     }
 
