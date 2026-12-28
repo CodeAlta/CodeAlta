@@ -41,7 +41,10 @@ export function useSessionMemoryMode({ epoch, sessionId, enabled, refresh, api =
     try {
       const reply = await api.setSessionMode({ expectedEpoch: epoch, sessionId, mode }, { timeoutMilliseconds: 30_000 }).catch(() => null);
       if (reply?.status !== "ok") {
-        showToast({ message: t("The memory mode was not changed ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning", icon: "warning-sign", timeout: 6000 });
+        const message = reply?.status === "ui_automation_active"
+          ? reply.errorMessage?.trim() || t("An agent is driving this window: make this change once it has stopped.")
+          : t("The memory mode was not changed ({status}).", { status: reply?.status ?? "no_answer" });
+        showToast({ message, intent: "warning", icon: "warning-sign", timeout: 6000 });
         return;
       }
       setState(sessionMemoryStateOf(key, reply));
@@ -63,9 +66,10 @@ export function useSessionMemoryMode({ epoch, sessionId, enabled, refresh, api =
  * could be moved, or why nothing was (the session is gone, or memory is off or read only for it). `reply` is null when
  * the host did not answer.
  */
-export function forgetNotice(reply: Readonly<{ status: string; removedCount: number }> | null, t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; intent: "success" | "warning" | "none" }> {
+export function forgetNotice(reply: Readonly<{ status: string; removedCount: number; errorMessage?: string | null }> | null, t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; intent: "success" | "warning" | "none" }> {
   if (reply?.status === "not_found") return { text: t("This session is no longer known: nothing was forgotten."), intent: "warning" };
   if (reply?.status === "disabled_or_readonly") return { text: t("Memory is off or read only for this session: nothing was moved."), intent: "warning" };
+  if (reply?.status === "ui_automation_active") return { text: reply.errorMessage?.trim() || t("An agent is driving this window: make this change once it has stopped."), intent: "warning" };
   if (reply?.status !== "ok") return { text: t("The memories of this session were not forgotten ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning" };
   if (reply.removedCount === 0) return { text: t("No eligible memories were moved."), intent: "none" };
   return { text: reply.removedCount === 1 ? t("1 memory of this session was moved to the Trash.") : t("{count} memories of this session were moved to the Trash.", { count: reply.removedCount }), intent: "success" };

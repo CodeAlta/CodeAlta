@@ -5,7 +5,7 @@ import { formatLocale, type MessageKey } from "../localization";
 /** The part of the host that keeps the memories; a test gives its own. */
 export type MemoryApi = Pick<typeof memory, "overview" | "list" | "save" | "delete" | "restore" | "acceptPending" | "rejectPending" | "previewPromotion" | "applyPromotion"
   | "consolidateNow" | "acceptProposal" | "rejectProposal" | "previewClaudeImport" | "applyClaudeImport" | "saveSettings"
-  | "acceptPendingBatch" | "rejectPendingBatch" | "deleteBatch" | "restoreBatch" | "acceptProposalsBatch" | "rejectProposalsBatch">;
+  | "acceptPendingBatch" | "rejectPendingBatch" | "deleteBatch" | "restoreBatch" | "acceptProposalsBatch" | "rejectProposalsBatch" | "releaseUiAutomation">;
 
 /** The part of the host that keeps the memory mode of a session. */
 export type SessionMemoryApi = Pick<typeof memory, "getSessionMode" | "setSessionMode" | "forgetSession">;
@@ -177,6 +177,7 @@ export function saveFailure(status: string): MessageKey {
     case "revision_conflict": return "This memory changed on disk since it was opened. Close, reload and edit it again.";
     case "scope_limit": case "too_large": return "The memory is too large, or its scope is full.";
     case "unauthorized": return "Memory is off here, or this scope cannot be written.";
+    case "ui_automation_active": return "An agent is driving this window: make this change once it has stopped.";
     case "stale_epoch": return "CodeAlta restarted. Close and reopen Settings.";
     default: return "The memory could not be saved.";
   }

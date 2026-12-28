@@ -505,6 +505,7 @@ export const memory = Object.freeze({
   getSessionMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, isSandboxed: false, writesPendingOnly: false, projectScopeOnly: false, errorMessage: null }),
   setSessionMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, isSandboxed: false, writesPendingOnly: false, projectScopeOnly: false, errorMessage: null }),
   forgetSession: async () => ({ status: "unavailable", removedCount: 0, errorMessage: null }),
+  releaseUiAutomation: async () => ({ status: "unavailable", releasedCount: 0, errorMessage: null }),
 });
 export const settingsFiles = Object.freeze({
   list: async () => ({ status: "unavailable", locations: [], platform: null }),

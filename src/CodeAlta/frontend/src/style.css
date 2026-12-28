@@ -1850,6 +1850,9 @@ dialog > .app-window .file-dialog-summary > span:first-child { padding: 1px 8px;
 .settings-dialog-content > .settings-editor.configuration-page { display: flex; flex-direction: column; gap: 12px; min-height: 100%; padding: 20px 24px 22px; }
 .settings-editor-heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 0; }
 .settings-dialog-content .settings-editor-heading { margin-bottom: 0; }
+.settings-notice-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.settings-notice-text { min-width: 0; flex: 1 1 auto; }
+.settings-notice-action { flex: none; }
 .settings-editor-actions { display: flex; align-items: center; gap: 8px; }
 .settings-editor-layout { flex: 1 1 auto; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 16px; align-items: start; min-height: 0; }
 .settings-editor-list.bp6-card-list > .bp6-card, .settings-editor-rows.bp6-card-list > .bp6-card { justify-content: space-between; gap: 12px; }

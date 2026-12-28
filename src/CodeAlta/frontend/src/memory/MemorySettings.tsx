@@ -130,10 +130,33 @@ export function MemorySettings({ epoch, spaceId, spaceName = null, project, proj
     return () => controller.abort();
   }, [api, listing, targetKey]);
 
+  const [releasingUi, setReleasingUi] = useState(false);
+  async function releaseUiAutomation() {
+    if (releasingUi) return;
+    setReleasingUi(true);
+    try {
+      const reply = await api.releaseUiAutomation({ expectedEpoch: target.expectedEpoch }, { timeoutMilliseconds: 15_000 });
+      if (reply.status === "ok") {
+        setNotice({ key: "UI tools were released. Try the action again.", intent: "success" });
+      } else {
+        setNotice({ key: "UI tools could not be released.", intent: "danger", detail: reply.errorMessage ?? null });
+      }
+    } catch {
+      setNotice({ key: "UI tools could not be released.", intent: "danger" });
+    } finally {
+      setReleasingUi(false);
+    }
+  }
+
   // A refusal of the host comes with its own words, shown under the notice.
   const failed = (key: SettingsNotice["key"]) => (status: string, message?: string | null): SettingsNotice =>
     status === "revision_conflict" ? { key: "This memory changed since it was shown. It was read again: review it before you accept it.", intent: "warning" }
-    : status === "ui_automation_active" ? { key: "An agent is driving this window: make this change once it has stopped.", intent: "warning" }
+    : status === "ui_automation_active" ? {
+      key: "An agent is driving this window: make this change once it has stopped.",
+      intent: "warning",
+      detail: message ?? null,
+      action: { label: "Release UI tools", onClick: () => void releaseUiAutomation() },
+    }
     : { key, intent: "danger", detail: message ?? null };
   const act = (call: () => Promise<Reply>, success: SettingsNotice["key"], failure: SettingsNotice["key"]) =>
     mutate(async () => { const reply = await call(); return { status: reply.status, message: reply.errorMessage ?? null }; }, success,
@@ -170,7 +193,9 @@ export function MemorySettings({ epoch, spaceId, spaceName = null, project, proj
       const reply = await api.consolidateNow({ ...target, scope }, { timeoutMilliseconds: 180_000 });
       found = reply.proposalsCreated;
       return { status: reply.status, message: reply.summary };
-    }, undefined, (status, message) => status === "stale_epoch" ? null : { key: "The hygiene check did not run.", intent: "warning", detail: message ?? null });
+    }, undefined, (status, message) => status === "stale_epoch" ? null
+      : status === "ui_automation_active" ? failed("The hygiene check did not run.")(status, message)
+      : { key: "The hygiene check did not run.", intent: "warning", detail: message ?? null });
     if (ran) setNotice(found === 0 ? { key: "The hygiene check found nothing to tidy.", intent: "success" }
       : found === 1 ? { key: "The hygiene check made 1 proposal.", intent: "success" } : { key: "The hygiene check made {count} proposals.", intent: "success", values: { count: found } });
   }
@@ -179,7 +204,7 @@ export function MemorySettings({ epoch, spaceId, spaceName = null, project, proj
   const isLoadingCurrent = loading || (keyedListing !== null && keyedListing.key !== targetKey);
 
   return <SettingsPage className="memory-settings" label={t("Memory")} group="Agent & models" title="Memory"
-    description="What CodeAlta remembers for you across sessions and providers, in files you can read and edit." notice={notice} loading={isLoadingCurrent} busy={busy} onReload={reload}>
+    description="What CodeAlta remembers for you across sessions and providers, in files you can read and edit." notice={notice} loading={isLoadingCurrent} busy={busy || releasingUi} onReload={reload}>
     <div className="memory-scope-bar" data-project-id={inspectedProject?.id ?? ""}>
       <label className="memory-scope-picker" htmlFor="settings-memory-project">
         <span className="memory-scope-label">{t("Project")}</span>

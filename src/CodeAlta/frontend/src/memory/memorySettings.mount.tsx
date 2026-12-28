@@ -51,6 +51,7 @@ const held = {
   hygiene: { status: "ok", proposalsCreated: 0, summary: "Nothing to tidy." },
   refused: [] as string[],
   saveRefusal: null as { status: string; errorMessage: string } | null,
+  uiBlocker: null as string | null,
   promotion: { targetHash: "9f2c4e6a8b0d1f3a5c7e", stale: false },
   session: { requested: "read_write", effective: "read_write", confidential: false, tainted: false, sandboxed: false },
   forget: { status: "ok", removedCount: 2 },
@@ -151,16 +152,22 @@ const api: MemoryApi = {
     if (item) held.active.unshift({ ...item, bucket: "active", origin: "user" });
     return call("acceptPending", request, { status: item ? "ok" : "failed", record: item, errorMessage: null });
   },
-  rejectPending: async request => call("rejectPending", request, action(!!take(held.pending, request.id))),
+  rejectPending: async request => held.uiBlocker
+    ? call("rejectPending", request, { status: "ui_automation_active", errorMessage: held.uiBlocker })
+    : call("rejectPending", request, action(!!take(held.pending, request.id))),
   // With `routineOnly`, what the host does not hold to be routine is refused with its reason.
-  acceptPendingBatch: async request => batch("acceptPendingBatch", request, item => {
-    const waiting = held.pending.find(candidate => candidate.id === item.id);
-    if (!waiting) return "Pending memory was not found.";
-    if (request.routineOnly && waiting.reviewTier !== "routine") return waiting.reviewReason ?? "Requires individual validation.";
-    if (changed(waiting, item.expectedRevision)) return conflict;
-    return move(held.pending, held.active, item.id, { bucket: "active", origin: "user", reviewTier: null, reviewReason: null });
-  }),
-  rejectPendingBatch: async request => batch("rejectPendingBatch", request, item => take(held.pending, item.id) ? null : "Pending memory was not found."),
+  acceptPendingBatch: async request => held.uiBlocker
+    ? call("acceptPendingBatch", request, { status: "ui_automation_active", succeededCount: 0, failedCount: 0, succeededIds: [], errors: [], errorMessage: held.uiBlocker })
+    : batch("acceptPendingBatch", request, item => {
+      const waiting = held.pending.find(candidate => candidate.id === item.id);
+      if (!waiting) return "Pending memory was not found.";
+      if (request.routineOnly && waiting.reviewTier !== "routine") return waiting.reviewReason ?? "Requires individual validation.";
+      if (changed(waiting, item.expectedRevision)) return conflict;
+      return move(held.pending, held.active, item.id, { bucket: "active", origin: "user", reviewTier: null, reviewReason: null });
+    }),
+  rejectPendingBatch: async request => held.uiBlocker
+    ? call("rejectPendingBatch", request, { status: "ui_automation_active", succeededCount: 0, failedCount: 0, succeededIds: [], errors: [], errorMessage: held.uiBlocker })
+    : batch("rejectPendingBatch", request, item => take(held.pending, item.id) ? null : "Pending memory was not found."),
   deleteBatch: async request => batch("deleteBatch", request, item => move(held.active, held.trash, item.id, { bucket: "trash" })),
   restoreBatch: async request => batch("restoreBatch", request, item => move(held.trash, held.active, item.id, { bucket: "active" })),
   previewPromotion: async request => {
@@ -204,6 +211,11 @@ const api: MemoryApi = {
     return call("applyClaudeImport", request, importReply(true));
   },
   saveSettings: async request => { held.settings = { ...request.settings }; return call("saveSettings", request, { status: "ok", settings: held.settings, errorMessage: null }); },
+  releaseUiAutomation: async request => {
+    const releasedCount = held.uiBlocker ? 1 : 0;
+    held.uiBlocker = null;
+    return call("releaseUiAutomation", request, { status: "ok", releasedCount, errorMessage: null });
+  },
 };
 
 // The host decides what a session may do with memory: a sandbox keeps it to its project, and what it or a session that read outside text saves waits.

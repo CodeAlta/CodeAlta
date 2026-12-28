@@ -370,6 +370,69 @@ public sealed class DesktopUiToolsTests
     }
 
     [TestMethod]
+    public async Task IdleUiSession_DoesNotBlock_WhileActiveOrInFlightSessionBlocksAndReleaseRevokesRunningTurn()
+    {
+        using var temp = new TempFolder();
+        var ui = new FakeUi(temp.Path);
+        var running = false;
+        var sessions = new DesktopUiSessions
+        {
+            SessionRunning = sessionId => (Volatile.Read(ref running), sessionId == "s1" ? "Inspect Settings" : null),
+        };
+        sessions.Set("s1", active: true);
+
+        // An idle session keeps its UI tools activated for later turns without blocking person-only actions.
+        Assert.IsTrue(sessions.IsActive("s1"));
+        Assert.IsFalse(sessions.HasActiveUiSession);
+        Assert.HasCount(0, sessions.GetBlockingSessions());
+
+        // While that session is actively running, it blocks and reports its title.
+        Volatile.Write(ref running, true);
+        Assert.IsTrue(sessions.HasActiveUiSession);
+        var blockers = sessions.GetBlockingSessions();
+        Assert.HasCount(1, blockers);
+        Assert.AreEqual(("s1", "Inspect Settings"), (blockers[0].SessionId, blockers[0].Title));
+
+        // Even if SessionRunning is false, an in-flight UI tool call keeps blocking and refuses TryReleaseAll until it completes.
+        Volatile.Write(ref running, false);
+        using (sessions.BeginToolCall("s1"))
+        {
+            Assert.IsTrue(sessions.HasInFlightToolCall);
+            Assert.IsTrue(sessions.HasActiveUiSession);
+            Assert.AreEqual("s1", sessions.GetBlockingSessions().Single().SessionId);
+            Assert.IsFalse(sessions.TryReleaseAll(out var refusedCount));
+            Assert.AreEqual(0, refusedCount);
+            Assert.IsTrue(sessions.IsActive("s1"));
+        }
+        Assert.IsFalse(sessions.HasInFlightToolCall);
+        Assert.IsFalse(sessions.HasActiveUiSession);
+
+        // Releasing UI tools between tool calls (even while the session is running) revokes already-created tools immediately.
+        Volatile.Write(ref running, true);
+        var tools = DesktopUiPlugin.CreateTools(ui, sessions, temp.Path);
+        Assert.IsTrue(sessions.TryReleaseAll(out var released));
+        Assert.AreEqual(1, released);
+        Assert.IsFalse(sessions.IsActive("s1"));
+        Assert.IsFalse(sessions.HasActiveUiSession);
+        var blockedClick = await Invoke(tools, "click", "s1", """{"uid":"1_2"}""");
+        Assert.IsFalse(blockedClick.Success);
+        Assert.AreEqual(DesktopUiPlugin.DeactivatedRefusal, blockedClick.Error);
+        Assert.HasCount(0, ui.Calls);
+
+        // Re-activating clears the revocation so the session can use UI tools again.
+        sessions.Set("s1", active: true);
+        var allowedClick = await Invoke(tools, "click", "s1", """{"uid":"1_2"}""");
+        Assert.IsTrue(allowedClick.Success);
+        Assert.HasCount(1, ui.Calls);
+
+        // Forgetting a deleted session clears active and revoked state cleanly.
+        sessions.Forget("s1");
+        Assert.IsFalse(sessions.IsActive("s1"));
+        Assert.IsFalse(sessions.IsRevoked("s1"));
+        Assert.IsFalse(sessions.HasActiveUiSession);
+    }
+
+    [TestMethod]
     public async Task ASessionAnAgentCreates_DoesNotAsk_UnlessTheUserChoseThatItAsksWhatItsCreatorAsks()
     {
         using var temp = new TempFolder();

@@ -10,6 +10,12 @@ using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
 
+/// <summary>An actively running session holding Desktop UI automation tools that currently blocks person-only memory actions.</summary>
+internal sealed record MemoryUiAutomationBlocker(string SessionId, string? Title);
+
+/// <summary>Attempts to release Desktop UI tools from active sessions; returns <see langword="false"/> if a UI tool call is currently in flight.</summary>
+internal delegate bool TryReleaseUiAutomationHandler(out int releasedCount);
+
 /// <summary>
 /// Desktop RPC service for CodeAlta's cross-provider glass-box memory system: browsing, editing, pending review,
 /// reversible trash restore, hygiene consolidation proposals, Claude Code import, promotion preview/apply,
@@ -18,22 +24,75 @@ namespace CodeAlta.Desktop.Rpc;
 [NeoRpcService("memory", Version = 1)]
 internal sealed class MemoryService
 {
-    private const string UiAutomationBlockedMessage = "Person-only memory actions are blocked while an agent has UI automation active.";
+    private const string UiAutomationBlockedMessage = "Person-only memory actions are blocked while an agent is driving this window.";
 
     private readonly CodeAltaHost _host;
     private readonly CodeAltaConfigStore _configStore;
     private readonly string _epoch;
-    private readonly Func<bool>? _isUiAutomationActive;
+    private readonly Func<IReadOnlyList<MemoryUiAutomationBlocker>>? _getUiAutomationBlockers;
+    private readonly TryReleaseUiAutomationHandler? _tryReleaseUiAutomation;
 
-    internal MemoryService(CodeAltaHost host, string epoch, Func<bool>? isUiAutomationActive = null)
+    internal MemoryService(
+        CodeAltaHost host,
+        string epoch,
+        Func<IReadOnlyList<MemoryUiAutomationBlocker>>? getUiAutomationBlockers = null,
+        TryReleaseUiAutomationHandler? tryReleaseUiAutomation = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _configStore = new CodeAltaConfigStore(host.CatalogOptions);
         _epoch = epoch ?? throw new ArgumentNullException(nameof(epoch));
-        _isUiAutomationActive = isUiAutomationActive;
+        _getUiAutomationBlockers = getUiAutomationBlockers;
+        _tryReleaseUiAutomation = tryReleaseUiAutomation;
     }
 
-    private bool IsUiAutomationActive() => _isUiAutomationActive?.Invoke() == true;
+    private bool TryGetUiAutomationBlockedMessage(out string message)
+    {
+        var blockers = _getUiAutomationBlockers?.Invoke();
+        if (blockers is null || blockers.Count == 0)
+        {
+            message = string.Empty;
+            return false;
+        }
+
+        message = FormatUiAutomationBlockedMessage(blockers);
+        return true;
+    }
+
+    internal static string FormatUiAutomationBlockedMessage(IReadOnlyList<MemoryUiAutomationBlocker> blockers)
+    {
+        var names = blockers
+            .Select(static blocker =>
+            {
+                if (!string.IsNullOrWhiteSpace(blocker.Title)) return $"\"{blocker.Title.Trim()}\"";
+                if (!string.IsNullOrWhiteSpace(blocker.SessionId)) return blocker.SessionId.Trim();
+                return null;
+            })
+            .Where(static name => name is not null)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        return names.Length switch
+        {
+            0 => UiAutomationBlockedMessage,
+            1 => $"Session {names[0]} is driving this window with UI tools.",
+            _ => $"Sessions {string.Join(", ", names)} are driving this window with UI tools.",
+        };
+    }
+
+    [NeoRpcMethod("releaseUiAutomation")]
+    public MemoryReleaseUiAutomationResponse ReleaseUiAutomation(MemoryReleaseUiAutomationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", 0, "Host epoch changed.");
+        if (_tryReleaseUiAutomation is null) return new("unavailable", 0, "UI automation controls are unavailable.");
+        if (!_tryReleaseUiAutomation(out var released))
+        {
+            var message = TryGetUiAutomationBlockedMessage(out var blocked) ? blocked : UiAutomationBlockedMessage;
+            return new("ui_automation_active", 0, message);
+        }
+
+        return new("ok", released, null);
+    }
 
     [NeoRpcMethod("overview")]
     public async Task<MemoryOverviewResponse> OverviewAsync(MemoryOverviewRequest request, CancellationToken cancellationToken)
@@ -147,7 +206,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", null, UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", null, uiBlocked);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", null, "Invalid memory scope.");
         if (MemoryTaxonomy.ParseType(request.Type) is not { } type) return new("invalid", null, "Invalid memory type.");
 
@@ -179,7 +238,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", uiBlocked);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return new(targetStatus, targetErr);
@@ -193,7 +252,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", uiBlocked);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return new(targetStatus, targetErr);
@@ -207,7 +266,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", null, UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", null, uiBlocked);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", null, "Scope is required.");
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return new(targetStatus, null, targetErr);
@@ -225,7 +284,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", uiBlocked);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return new(targetStatus, targetErr);
@@ -239,7 +298,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemoryBatchActionResponse.Error("ui_automation_active", uiBlocked);
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
         var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
@@ -253,7 +312,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemoryBatchActionResponse.Error("ui_automation_active", uiBlocked);
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
         var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
@@ -267,7 +326,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemoryBatchActionResponse.Error("ui_automation_active", uiBlocked);
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
         var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
@@ -281,7 +340,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemoryBatchActionResponse.Error("ui_automation_active", uiBlocked);
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
         var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
@@ -314,7 +373,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, false, "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", null, false, UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", null, false, uiBlocked);
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return new(targetStatus, null, false, targetErr);
         if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", null, false, "Select a project first.");
@@ -344,7 +403,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", 0, "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", 0, UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", 0, uiBlocked);
         if (_host.MemoryBackground is null) return new("unavailable", 0, "Memory background service is unavailable.");
 
         var scope = MemoryTaxonomy.ParseScope(request.Scope) ?? MemoryScope.Project;
@@ -368,7 +427,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", uiBlocked);
         if (_host.MemoryBackground is null) return new("unavailable", "Memory hygiene service is unavailable.");
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
 
@@ -385,7 +444,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", uiBlocked);
         if (_host.MemoryBackground is null) return new("unavailable", "Memory hygiene service is unavailable.");
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
 
@@ -402,7 +461,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemoryBatchActionResponse.Error("ui_automation_active", uiBlocked);
         if (_host.MemoryBackground is null) return MemoryBatchActionResponse.Error("unavailable", "Memory hygiene service is unavailable.");
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
@@ -417,7 +476,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemoryBatchActionResponse.Error("ui_automation_active", uiBlocked);
         if (_host.MemoryBackground is null) return MemoryBatchActionResponse.Error("unavailable", "Memory hygiene service is unavailable.");
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
@@ -449,7 +508,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", false, null, 0, 0, 0, 0, [], "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", false, null, 0, 0, 0, 0, [], UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", false, null, 0, 0, 0, 0, [], uiBlocked);
         var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (!okTarget) return new(targetStatus, false, null, 0, 0, 0, 0, [], targetErr);
         if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", false, null, 0, 0, 0, 0, [], "Select a project first.");
@@ -468,7 +527,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", null, UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", null, uiBlocked);
         if (request.Settings is not { } dto) return new("invalid", null, "Settings payload is required.");
 
         // Use exact MemorySettings catalog bounds (including MaxBackgroundRunsPerDay >= 0) under the global config lock.
@@ -569,7 +628,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemorySessionModeResponse.Error("stale_epoch", "Host epoch changed.");
-        if (IsUiAutomationActive()) return MemorySessionModeResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return MemorySessionModeResponse.Error("ui_automation_active", uiBlocked);
         if (string.IsNullOrWhiteSpace(request.SessionId)) return MemorySessionModeResponse.Error("invalid", "SessionId is required.");
         if (MemoryModes.Parse(request.Mode) is not { } parsedMode) return MemorySessionModeResponse.Error("invalid", "Invalid memory mode.");
 
@@ -592,7 +651,7 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", 0, "Host epoch changed.");
-        if (IsUiAutomationActive()) return new("ui_automation_active", 0, UiAutomationBlockedMessage);
+        if (TryGetUiAutomationBlockedMessage(out var uiBlocked)) return new("ui_automation_active", 0, uiBlocked);
         if (string.IsNullOrWhiteSpace(request.SessionId)) return new("invalid", 0, "SessionId is required.");
 
         // Resolve the session's OWN scope server-side rather than trusting the window's active project/space.
@@ -952,3 +1011,6 @@ internal sealed record MemorySessionModeResponse(
 
 internal sealed record MemoryForgetSessionRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string SessionId, bool? Permanent = null);
 internal sealed record MemoryForgetSessionResponse(string Status, int RemovedCount, string? ErrorMessage);
+
+internal sealed record MemoryReleaseUiAutomationRequest(string ExpectedEpoch);
+internal sealed record MemoryReleaseUiAutomationResponse(string Status, int ReleasedCount, string? ErrorMessage);

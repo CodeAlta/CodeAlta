@@ -5,7 +5,9 @@ import type { MessageKey } from "./localization";
 export type SettingsScope = "Global" | "Project";
 export type SettingsNotice = Readonly<{ key: MessageKey; intent: "success" | "warning" | "danger"; detail?: string | null;
   /** The values of the placeholders of its message. */
-  values?: Readonly<Record<string, string | number>> }>;
+  values?: Readonly<Record<string, string | number>>;
+  /** Optional inline action rendered inside the notice banner (for example, releasing UI tools). */
+  action?: Readonly<{ label: MessageKey; onClick: () => void; disabled?: boolean }> }>;
 
 /** The user-facing reason a settings read or write did not succeed; null when it did. */
 export function settingsFailure(status: string, message?: string | null): SettingsNotice | null {

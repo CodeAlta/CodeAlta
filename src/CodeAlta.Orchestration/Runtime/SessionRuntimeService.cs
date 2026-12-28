@@ -4169,6 +4169,27 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     public int CountActiveRuns() => _entries.Values.Count(static entry => !entry.IsTerminated && entry.HasActiveRun);
 
     /// <summary>
+    /// Checks whether a session is actively executing right now (a run in flight, an admitted send, a queued prompt
+    /// draining, a turn handoff, or a Code Mode script running), without waiting for the session actor.
+    /// </summary>
+    /// <param name="sessionId">The session identifier.</param>
+    /// <param name="title">The session's current title when known by the runtime.</param>
+    /// <returns><see langword="true"/> when the session is actively running; otherwise <see langword="false"/>.</returns>
+    public bool IsSessionActivelyRunning(string sessionId, out string? title)
+    {
+        title = null;
+        if (string.IsNullOrWhiteSpace(sessionId)) return false;
+        if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated)
+        {
+            title = entry.Title;
+            if (entry.HasActiveRun || entry.QueueDrainInProgress || Volatile.Read(ref entry.TurnHandoffs) > 0) return true;
+        }
+
+        if (OwnedSendActive?.Invoke(sessionId) == true) return true;
+        return ScriptRuns?.ListSessionsWithRunningScripts().Any(id => string.Equals(id, sessionId, StringComparison.OrdinalIgnoreCase)) == true;
+    }
+
+    /// <summary>
     /// Lists what the sessions this runtime holds are doing right now: whether each runs, what it has
     /// in the background, and whether its last run failed. Like <see cref="CountActiveRuns"/> it is a
     /// reading for the user, taken without waiting for any session. A session the runtime does not hold (one
