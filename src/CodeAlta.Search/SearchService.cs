@@ -155,6 +155,13 @@ internal sealed record SearchRanking(double FusionK, int CandidatesPerList, int 
     /// </summary>
     public double RecencyFloor { get; init; } = 0.8;
 
+    /// <summary>
+    /// Gets the chunks taken from strict word matches for <see cref="SearchOrder.Newest"/>, instead of <see cref="CandidatesPerList"/>:
+    /// the newest match of a word that many old chunks match better is far beyond the first hundred by relevance. Only strict words widen:
+    /// relaxed (any-word) and meaning matches would bring in noise that the order puts first.
+    /// </summary>
+    public int NewestCandidates { get; init; } = 2000;
+
     /// <summary>Gets the days in which half of what is above <see cref="RecencyFloor"/> is lost.</summary>
     public double RecencyHalfLifeDays { get; init; } = 60;
 }
@@ -227,12 +234,13 @@ public sealed class SearchService
         var limit = Math.Clamp(request.Limit, 1, 200);
         var ranking = Ranking;
         var started = Stopwatch.GetTimestamp();
+        var strictCandidates = request.Order == SearchOrder.Newest ? Math.Max(ranking.CandidatesPerList, ranking.NewestCandidates) : ranking.CandidatesPerList;
         var words = new List<WordsCandidate>();
         var strictCount = 0;
         if (request.Mode != SearchMode.Meaning || meaningState is not (SearchMeaningState.Ready or SearchMeaningState.Indexing))
         {
             if (SearchText.BuildMatch(request.Query, any: false, request.PrefixLastTerm) is { } strict)
-                words.AddRange(await _store.SearchWordsAsync(strict, scope, ranking.CandidatesPerList, cancellationToken).ConfigureAwait(false));
+                words.AddRange(await _store.SearchWordsAsync(strict, scope, strictCandidates, cancellationToken).ConfigureAwait(false));
             strictCount = words.Count;
             if (words.Count < limit && SearchText.Terms(request.Query).Count > 1
                 && SearchText.BuildMatch(request.Query, any: true, request.PrefixLastTerm, await CommonTermsAsync(request, cancellationToken).ConfigureAwait(false)) is { } relaxed)
@@ -335,7 +343,8 @@ public sealed class SearchService
         var relaxedWeight = closest.Count > 0 ? ranking.RelaxedWeight : 1;
         // Reciprocal rank fusion: no calibration is needed between a bm25 score and a similarity.
         var chunks = new Dictionary<long, Fused>();
-        for (var rank = 0; rank < words.Count; rank++)
+        var weightedWords = relaxedWeight > 0 ? words.Count : strictCount;
+        for (var rank = 0; rank < weightedWords; rank++)
         {
             var candidate = words[rank];
             var fused = Get(candidate.ChunkId);
@@ -350,6 +359,17 @@ public sealed class SearchService
             var fused = Get(closest[rank].ChunkId);
             fused.Score += ranking.MeaningWeight / (fusionK + rank + 1);
             fused.MeaningRank ??= rank + 1;
+        }
+
+        // Relaxed-only chunks that weigh nothing beside meaning do not enter on their own (otherwise SearchOrder.Newest,
+        // title bonus, or kind quotas would promote them), but still enrich chunks that meaning already found.
+        for (var rank = weightedWords; rank < words.Count; rank++)
+        {
+            var candidate = words[rank];
+            if (!chunks.TryGetValue(candidate.ChunkId, out var fused)) continue;
+            fused.WordsRank ??= rank + 1;
+            fused.ItemId = candidate.ItemId;
+            fused.Snippet ??= candidate.Snippet;
         }
 
         var missing = chunks.Values.Where(static fused => fused.ItemId == 0).Select(static fused => fused.ChunkId).ToList();
