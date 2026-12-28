@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openTabSwitcher, recentOrder, rememberRecent, stepTabSwitcher } from "./recentTabs";
+import { openTabSwitcher, recentOrder, rememberRecent, removeFromTabSwitcher, stepTabSwitcher } from "./recentTabs";
 
 test("the tab shown comes first in the recent tabs, once", () => {
   const open = ["a", "b", "c"];
@@ -47,4 +47,17 @@ test("two quick Ctrl+Tab presses go back and forth between the last two tabs", (
     assert.equal(current, expected);
     recent = rememberRecent(recent, current, ["a", "b", "c"]);
   }
+});
+
+test("a tab closed from the switcher leaves the highlight on its tab, or gives it to the next one", () => {
+  const order = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  const left = (index: number, id: string) => {
+    const next = removeFromTabSwitcher({ order, index }, id)!;
+    return [next.order.map(item => item.id).join(""), next.order[next.index].id];
+  };
+  assert.deepEqual(left(1, "a"), ["bc", "b"]);
+  assert.deepEqual(left(1, "b"), ["ac", "c"]);
+  assert.deepEqual(left(1, "c"), ["ab", "b"]);
+  assert.deepEqual(left(2, "c"), ["ab", "b"]);
+  assert.equal(removeFromTabSwitcher({ order: [{ id: "a" }], index: 0 }, "a"), null);
 });

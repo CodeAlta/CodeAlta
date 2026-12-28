@@ -4,9 +4,10 @@ import { createRoot } from "react-dom/client";
 import { recentOrder, rememberRecent } from "./recentTabs";
 import { isTabSwitcherKey, TabSwitcher, type TabSwitcherHandle } from "./TabSwitcher";
 
-const tabs = Object.freeze(["one", "two", "three"]);
+const all = Object.freeze(["one", "two", "three"]);
 
 function Window() {
+  const [tabs, setTabs] = useState(all);
   const [front, setFront] = useState("one");
   const [selections, setSelections] = useState(0);
   const renders = useRef(0);
@@ -30,7 +31,14 @@ function Window() {
     <button id="other">Other control</button>
     <TabSwitcher ref={switcher} current={front}
       items={() => recentOrder(recent.current, tabs, front).map(id => ({ id, label: id, icon: null, preview: id === "three" }))}
-      show={id => { setFront(id); setSelections(count => count + 1); }} />
+      show={id => { setFront(id); setSelections(count => count + 1); }}
+      closeTab={id => {
+        const rest = tabs.filter(tab => tab !== id);
+        setTabs(rest);
+        // As a window does: another tab comes in front, and the focus goes to what it shows.
+        if (id === front) { setFront(rest[0]); document.getElementById("other")!.focus(); }
+        return true;
+      }} />
   </>;
 }
 

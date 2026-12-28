@@ -31,3 +31,11 @@ export function openTabSwitcher<T>(order: readonly T[], delta: 1 | -1): TabSwitc
 export function stepTabSwitcher<T>(state: TabSwitcherState<T>, delta: 1 | -1): TabSwitcherState<T> {
   return { ...state, index: (state.index + delta + state.order.length) % state.order.length };
 }
+
+/** The switcher without a tab that closed. The highlight stays on its tab, or takes the next one. Null once empty. */
+export function removeFromTabSwitcher<T extends Readonly<{ id: string }>>(state: TabSwitcherState<T>, id: string): TabSwitcherState<T> | null {
+  const at = state.order.findIndex(item => item.id === id);
+  if (at < 0) return state;
+  const order = state.order.filter((_item, index) => index !== at);
+  return order.length ? { order, index: Math.min(at < state.index ? state.index - 1 : state.index, order.length - 1) } : null;
+}

@@ -120,3 +120,38 @@ test("leaving the switcher by pointer, another shortcut or a focus change cancel
     }
   }, options);
 });
+
+test("a click on a tab shows it, and its cross closes it while the list stays", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    const { key, tab } = keys(page);
+    const list = `[...document.querySelectorAll('.tab-switcher-row')].map(row => row.textContent + (row.getAttribute('aria-selected') === 'true' ? '*' : '')).join()`;
+    const rows = async (expected: string[]) => { await page.until(`(${list}) === ${JSON.stringify(expected.join())}`, `the list ${expected.join()}`); };
+    const front = () => page.evaluate<string>(`document.querySelector('#front').textContent`);
+    const shownCrosses = () => page.evaluate<string[]>(`[...document.querySelectorAll('.tab-switcher-close')].filter(node => getComputedStyle(node).visibility === 'visible').map(node => node.closest('[role="option"]').textContent)`);
+    await ready(page);
+
+    await key("keyDown", "Control", 17, control); await tab();
+    await rows(["one", "two*", "three"]);
+    assert.deepEqual(await shownCrosses(), ["two"], "the highlighted tab has its cross");
+    await page.click(".tab-switcher-row", 2);
+    await page.until(`document.querySelector('#front').textContent === 'three' && !document.querySelector('.tab-switcher')`, "the clicked tab shown, the list closed");
+    await key("keyUp", "Control", 17, 0);
+
+    // A cross closes its tab and leaves the highlight where it is, though the pointer is on another row.
+    await key("keyDown", "Control", 17, control); await tab();
+    await rows(["three", "one*", "two"]);
+    await page.click(".tab-switcher-close", 2);
+    await rows(["three", "one*"]);
+    assert.equal(await front(), "three");
+
+    // Closing the tab in front moves the front and the focus: the list stays.
+    await page.click(".tab-switcher-close", 0);
+    await rows(["one*"]);
+    await handled(page);
+    await rows(["one*"]);
+    await key("keyUp", "Control", 17, 0);
+    await page.until(`!document.querySelector('.tab-switcher')`, "the list closed");
+    assert.equal(await front(), "one");
+    assert.deepEqual(page.problems, []);
+  }, options);
+});

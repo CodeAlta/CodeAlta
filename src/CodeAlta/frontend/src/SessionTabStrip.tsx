@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Actions, DockLocation, Layout, TabNode, TabSetNode, type Action, type Model } from "flexlayout-react";
 import { Button } from "@blueprintjs/core";
 import { AppIcon } from "./AppIcon";
@@ -157,9 +157,13 @@ const noFiles = emptyFileTabs();
 
 // App owns session authority and drafts independently of the visible panes.
 // The code editors and the changes of projects are tabs of the same dock; App owns which are open and which one is active.
-export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen, observations, waiting, waitingBelow, unread, elsewhere, capture, children, renderSession, newSessionLabel,
+/** Closes a tab of the dock by its node, as the cross of the tab does. */
+export type SessionTabStripHandle = Readonly<{ closeTab: (id: string) => void }>;
+
+export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, reopen, observations, waiting, waitingBelow, unread, elsewhere, capture, children, renderSession, newSessionLabel,
   files = noFiles, renderFile, selectFile, closeFile, fileDirty, fileStatus, terminal, onSessionTabClick, layout, layoutChanged,
   keep, draftLabel, selectDraft, closeDraft, keepDraft, closePrompt, closeTabs, background, windowEntries, dragOut, externalDrag, arrival, onArrived }: {
+  ref?: Ref<SessionTabStripHandle>;
   state: Tabs; snapshot?: WorkspaceSnapshot;
   /** Sessions without a tab that still need to process their composer queue. */
   background?: readonly SessionTab[];
@@ -354,6 +358,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     // Layout's model listener calls onModelChange after the mutation, exactly once.
     if (accepted) model.doAction(accepted);
   }
+  useImperativeHandle(ref, () => ({ closeTab: id => apply(Actions.deleteTab(id)) }));
   // The pane of the dock at a point of the page, and its rectangle in the dock.
   function paneAt(x: number, y: number): { pane: TabSetNode; rect: { x: number; y: number; width: number; height: number } } | null {
     const container = root.current;

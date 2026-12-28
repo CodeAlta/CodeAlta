@@ -210,6 +210,18 @@ test("the window shows one space at a time: its projects, its sessions and its o
       await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, cancelable: true }));
         window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }));`);
       assert.equal(await wait(`${front}==='Work items'`), true, "Work items was last in Work even though Automations was last in Default.");
+
+      // The cross of the tab in front closes it through the dock; the list stays over the tab that comes in front.
+      const rows = "[...document.querySelectorAll('.tab-switcher-label')].map(node => node.textContent)";
+      await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, cancelable: true }))");
+      assert.equal(await wait(`${rows}[0]==='Work items' && ${rows}[1]==='Issues'`), true);
+      await evaluate("document.querySelector('.tab-switcher-close').click()");
+      assert.equal(await wait(`${rows}[0]==='Issues' && ![...document.querySelectorAll('.flexlayout__tab_button')].some(tab => tab.textContent.trim()==='Work items')`), true);
+      // Past the two frames after which the window moves the focus to what it shows.
+      await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))");
+      assert.equal(await evaluate("!!document.querySelector('.tab-switcher')"), true, "the focus that moved does not close the list");
+      await evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }))");
+      assert.equal(await wait(`!document.querySelector('.tab-switcher') && ${front}==='Issues'`), true, "the highlighted tab is shown on release");
       assert.deepEqual(exceptions, []);
     });
 

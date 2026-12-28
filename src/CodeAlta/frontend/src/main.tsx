@@ -78,11 +78,12 @@ import { SystemPromptDiffContext } from "./SystemPromptDialog";
 import { SystemPromptDiff } from "./SystemPromptDiff";
 import { createToolOutputStore } from "./toolOutput";
 import { SessionContentLayout } from "./SessionContentLayout";
-import { SessionTabStrip } from "./SessionTabStrip";
+import { SessionTabStrip, type SessionTabStripHandle } from "./SessionTabStrip";
 import { dockLayoutKey, restoreDockLayout, serializeDockLayout } from "./dockLayout";
 import { isTabSwitcherKey, TabSwitcher, type TabSwitcherHandle, type TabSwitcherItem } from "./tabSwitcher/TabSwitcher";
 import { FileTabIcon } from "./fileTabLook";
 import { recentOrder, rememberRecent } from "./tabSwitcher/recentTabs";
+import { TabNode } from "flexlayout-react";
 import { ActivityRail } from "./ActivityRail";
 import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, dockNodeName, draftNodeId, frontDockNodeIds, hasTransientDraft, paneNodeIds, revealBesideTab, sessionDraftNodeId, sessionNodeId, sessionTabPresentation, type SessionTabView } from "./sessionTabLayout";
 import { createReferencePopupLifetime } from "./referencePopup";
@@ -3156,6 +3157,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // Each space keeps its own history with its dock. A pane uses only its tabs from that history.
   const [recentTabs] = useState(() => new WeakMap<ReturnType<typeof createSessionTabModel>, readonly string[]>());
   const tabSwitcher = useRef<TabSwitcherHandle>(null);
+  const dockStrip = useRef<SessionTabStripHandle>(null);
   function recentDockOrder() {
     const layout = shownDockLayout();
     return recentOrder(recentTabs.get(layout) ?? [], paneNodeIds(layout, frontTab), frontTab);
@@ -3168,12 +3170,21 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       const icon = file ? <FileTabIcon file={file} running={terminal?.running} /> : <span className="file-tab-icon"><AppIcon name={id.startsWith("session:") ? "chat" : "newSession"} size={14} /></span>;
       // As the strip shows them, a tab that is only looked at has its title in italics.
       const preview = id === sessionDraftNodeId ? !tabView.single : file ? isClaudeCodeTab(file) : isPreviewTab(tabView, tabView.open.find(tab => sessionNodeId(tab) === id));
-      return { id, label: dockNodeName(layout, id), icon, preview };
+      const node = layout.getNodeById(id);
+      return { id, label: dockNodeName(layout, id), icon, preview, closable: node instanceof TabNode && node.isEnableClose() };
     });
   }
   function showRecentDockTab(id: string) {
     if (currentView.current !== "workspace" || settingsVisible.current || searchOpen || dialog || modalDialogOpen()) return;
-    if (paneNodeIds(shownDockLayout(), frontTab).includes(id)) showDockNode(id);
+    showDockNode(id);
+  }
+  // False when the tab asks before it closes: the switcher then goes, out of the way of the question.
+  function closeRecentDockTab(id: string) {
+    if (currentView.current !== "workspace" || settingsVisible.current || searchOpen || dialog || modalDialogOpen()) return false;
+    const file = fileTabs.open.find(tab => fileNodeId(tab) === id);
+    const asks = !!file && fileEditors.dirty(fileTabKey(file));
+    dockStrip.current?.closeTab(id);
+    return !asks;
   }
   function tabCommand(action: "nextTab" | "previousTab" | "closeTab" | "reopenTab") {
     if (!snapshot || view !== "workspace" || settingsVisible.current) return;
@@ -5273,7 +5284,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (!commandChord.current && changeKeyKept(event, target)) return;
       // The code editor goes through its own files with Ctrl+Tab and Ctrl+Shift+Tab; Ctrl+PageDown and Ctrl+PageUp
       // still go through the tabs of the window from there.
-      if (!commandChord.current && isTabSwitcherKey(event) && target?.closest("[data-file-tab-keys]")) return;
+      if (!commandChord.current && isTabSwitcherKey(event) && !tabSwitcher.current?.listing() && target?.closest("[data-file-tab-keys]")) return;
       // A list that renames its own rows (the files of the code editor) keeps F2.
       if (!commandChord.current && event.key === "F2" && target?.closest("[data-rename-keys]")) return;
       // The code editor searches the files of its project with Ctrl+Shift+F, which searches the sessions elsewhere.
@@ -7579,7 +7590,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ScenesHubContext.Provider value={owned ? scenesHub : null}><ScenePickerOpenerContext.Provider value={owned ? openScenePicker : null}><ShellAppearance appearance={shellAppearance} preview={appearancePreview} baseline={secondary ? null : appearance} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
-    <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
+    <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} closeTab={closeRecentDockTab} />
     {(closing || hostState.busy || linkLost || !widthSaved) && <div className="shell-notices" data-neoastra-no-drag>
       {closing ? <div className="shell-notice" role="alert">
         {closing.failed
@@ -8081,7 +8092,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           </div>
         </aside>}
           content={<ModelReferenceContext.Provider value={selectedModelReference}><ProjectReferenceContext.Provider value={selectedReference}><main className="content">
-          <SessionTabStrip key={tabsReady ? spaceId : `${spaceId}:loading`} layout={spaceLayout(spaceId, tabView)} layoutChanged={dockLayoutChanged} state={tabView} snapshot={snapshot}
+          <SessionTabStrip ref={dockStrip} key={tabsReady ? spaceId : `${spaceId}:loading`} layout={spaceLayout(spaceId, tabView)} layoutChanged={dockLayoutChanged} state={tabView} snapshot={snapshot}
             background={backgroundTabs}
             draftLabel={draft => { const project = draft.projectId === null ? null : snapshot?.projects.find(value => value.id === draft.projectId);
               return newSessionTabLabel(project, creatingScope?.projectId === draft.projectId); }}
