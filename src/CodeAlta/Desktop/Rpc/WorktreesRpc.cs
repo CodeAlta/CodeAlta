@@ -117,10 +117,10 @@ internal sealed class WorktreesService
             [.. worktrees.Select(worktree => new WorktreeItem(worktree.Path, worktree.Name, worktree.Branch,
                 worktree.Head is { Length: >= AbbreviatedCommitLength } head ? head[..AbbreviatedCommitLength] : worktree.Head,
                 // The checkout the project lives in is the one that is not removed here, also when the project is itself a worktree.
-                worktree.Main || worktree.Path.Equals(checkout, PathComparison), worktree.Locked, worktree.Missing,
+                worktree.Main || CheckoutPaths.SameFolder(worktree.Path, checkout), worktree.Locked, worktree.Missing,
                 below == "." ? worktree.Path : Path.Combine(worktree.Path, below), busy.Contains(worktree.Path),
                 // The two are told apart: a project that lives in a worktree has the main checkout of its repository beside it.
-                worktree.Path.Equals(checkout, PathComparison))
+                CheckoutPaths.SameFolder(worktree.Path, checkout))
             {
                 HoldsWorktree = CheckoutSessions.HoldsWorktree(worktree, worktrees),
                 // A checkout on a branch without the folder of a sub-project is there, and no place to work in it.
@@ -318,7 +318,7 @@ internal sealed class WorktreesService
         var folder = Normalize(request.Path!);
         if (worktrees.FirstOrDefault(worktree => worktree.Path.Equals(folder, PathComparison)) is not { } target) return new("not_worktree");
         if (target.Missing || !Directory.Exists(target.Path)) return new("worktree_missing");
-        // The file is named from the folder of the checkout, as the Changes tab lists it.
+        // The file is named from the folder of the checkout, as the Git tab lists it.
         var file = FileIn(target.Path, request.File, out var full);
         if (file != "ok") return new(file);
         var checkout = GitWorktreeService.FindCheckoutRoot(root);

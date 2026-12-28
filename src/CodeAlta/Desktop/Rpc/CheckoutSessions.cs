@@ -161,7 +161,7 @@ internal static class CheckoutSessions
     /// <param name="busy">Whether a session is at work in it.</param>
     /// <param name="worktrees">The checkouts git lists for the repository.</param>
     internal static string? Protection(GitWorktree worktree, string? checkout, bool busy, IReadOnlyList<GitWorktree> worktrees)
-        => Protection(worktree, worktree.Path.Equals(checkout, PathComparison), busy, worktrees);
+        => Protection(worktree, checkout is not null && CheckoutPaths.SameFolder(worktree.Path, checkout), busy, worktrees);
 
     /// <summary>Whether git lists another worktree of the repository, whose folder is there, inside the folder of a checkout.</summary>
     /// <param name="worktree">The checkout.</param>

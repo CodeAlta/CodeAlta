@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using CodeAlta.Catalog.Storage;
 using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Catalog.Worktrees;
@@ -904,7 +905,7 @@ public sealed class GitWorktreeService
     /// <param name="second">Another folder.</param>
     /// <returns>True when both are in a checkout and the two checkouts share their repository.</returns>
     public static bool SameRepository(string? first, string? second)
-        => FindCommonDirectory(first) is { } one && FindCommonDirectory(second) is { } other && one.Equals(other, PathComparison);
+        => FindCommonDirectory(first) is { } one && FindCommonDirectory(second) is { } other && CheckoutPaths.SameFolder(one, other);
 
     /// <summary>
     /// Finds where a session of a project works when it is sent to a checkout of the project's repository: the folder
@@ -958,7 +959,7 @@ public sealed class GitWorktreeService
             return ("other_repository", null);
         }
 
-        if (targetCheckout.Equals(projectCheckout, PathComparison))
+        if (CheckoutPaths.SameFolder(targetCheckout, projectCheckout))
         {
             return (Ok, null);
         }

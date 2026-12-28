@@ -480,6 +480,33 @@ public sealed class DesktopWorktreeTests
     }
 
     [TestMethod]
+    public async Task Worktrees_OfAProjectReachedThroughALink_HaveTheOneTheProjectLivesIn()
+    {
+        using var repository = await Repository.CreateAsync();
+        var main = await repository.Projects.UpsertFromPathAsync(repository.Root);
+        var tree = await repository.Worktrees.CreateAsync(main);
+        Assert.AreEqual(GitWorktreeService.Ok, tree.Status, tree.Message);
+        var link = tree.Root + "-link";
+        try
+        {
+            Directory.CreateSymbolicLink(link, tree.Root!);
+        }
+        catch (Exception exception) when (OperatingSystem.IsWindows() && exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("Links cannot be made here.");
+        }
+
+        var project = await repository.Projects.UpsertFromPathAsync(link);
+        var service = repository.Service(() => []);
+
+        var list = await service.ListAsync(new(Epoch, project.Id), default);
+
+        Assert.AreEqual(tree.Root, list.Worktrees.Single(static worktree => worktree.Project).Path);
+        Assert.AreEqual("main", (await service.RemoveAsync(new(Epoch, project.Id, tree.Root), default)).Status, "The folder of the project is not removed.");
+        Assert.IsTrue(Directory.Exists(tree.Root));
+    }
+
+    [TestMethod]
     public async Task Worktrees_AreListedAndRemoved_UnlessASessionIsAtWorkInThem()
     {
         using var repository = await Repository.CreateAsync();

@@ -77,6 +77,14 @@ public static class CheckoutPaths
             || string.Equals(left, right, StringComparison.OrdinalIgnoreCase) && ReferenceEquals(ComparerOf(left), StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>Gets whether two full paths lead to the same folder, as they are written (<see cref="Same"/>) or once their links are followed.</summary>
+    /// <param name="path">A full path.</param>
+    /// <param name="other">Another full path.</param>
+    /// <returns>True for one folder, such as <c>/tmp/repo</c> and <c>/private/tmp/repo</c> on macOS.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">An argument is empty or not a path.</exception>
+    public static bool SameFolder(string path, string other) => Same(path, other) || Same(Physical(path), Physical(other));
+
     /// <summary>Gets whether a path is a folder or inside it, both full and physical, compared with <paramref name="comparer"/>.</summary>
     /// <param name="path">The path.</param>
     /// <param name="folder">The folder.</param>

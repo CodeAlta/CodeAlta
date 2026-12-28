@@ -38,6 +38,27 @@ public sealed class GitSessionCheckoutTests
     }
 
     [TestMethod]
+    public void AProjectReachedThroughALink_IsInTheRepositoryItLeadsTo()
+    {
+        using var layout = new Layout();
+        var tree = layout.Worktree("tree");
+        var link = Path.Combine(layout.Root, "link");
+        try
+        {
+            Directory.CreateSymbolicLink(link, layout.Main);
+        }
+        catch (Exception exception) when (OperatingSystem.IsWindows() && exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("Links cannot be made here.");
+        }
+
+        Assert.IsTrue(GitWorktreeService.SameRepository(link, tree), "Git names the repository of a worktree by its physical path.");
+        Assert.AreEqual((GitWorktreeService.Ok, tree), GitWorktreeService.ResolveSessionCheckout(link, tree));
+        Assert.AreEqual((GitWorktreeService.Ok, (string?)null), GitWorktreeService.ResolveSessionCheckout(link, layout.Main),
+            "The folder the link leads to is the folder of the project.");
+    }
+
+    [TestMethod]
     public void AFolderOutsideTheRepository_IsRefused()
     {
         using var layout = new Layout();
