@@ -162,6 +162,10 @@
   gap: 10px;
 }
 
+dialog.snippets-dialog[open] > .app-window > .app-window-body > :is(.snippets-dialog-body, .snippets-dialog-add) {
+  flex: 1 1 auto;
+}
+
 .snippets-dialog-list {
   min-height: 0;
   overflow-y: auto;

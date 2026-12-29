@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
+import { useElementSize } from "../AppWindow";
 import { SessionTabMenu } from "../SessionTabMenu";
 import { useShellLanguage } from "../shellLanguage";
 import { imageMenuHandlers, useImageCopy, type ImageMenu } from "../TimelineImageStrip";
@@ -31,7 +32,8 @@ export function ImageView({ url, label, vector = false, onSize }: {
   onSize?: (size: Readonly<{ width: number; height: number }> | null) => void;
 }) {
   const { t } = useShellLanguage();
-  const view = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<HTMLDivElement | null>(null);
+  const viewSize = useElementSize(view);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [zoom, setZoom] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -42,24 +44,24 @@ export function ImageView({ url, label, vector = false, onSize }: {
   const copyLabel = copied === "copied" ? t("Image copied") : copied === "failed" ? t("Copy failed") : t("Copy image");
   const report = useRef(onSize); report.current = onSize;
   useEffect(() => { setSize(null); setFailed(false); }, [url]);
-  const fitted = () => size && view.current ? fitImageZoom(size.width, size.height, view.current.clientWidth - 32, view.current.clientHeight - 32, vector) : 1;
+  const fitted = () => size && viewSize.width > 0 && viewSize.height > 0
+    ? fitImageZoom(size.width, size.height, viewSize.width - 32, viewSize.height - 32, vector) : 1;
   const step = (direction: 1 | -1) => setZoom(current => nextImageZoom(current ?? fitted(), direction));
   // Ctrl and the wheel zoom; without Ctrl the wheel scrolls a picture larger than the pane.
   useEffect(() => {
-    const node = view.current;
-    if (!node) return;
+    if (!view) return;
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey || event.deltaY === 0) return;
       event.preventDefault();
       step(event.deltaY < 0 ? 1 : -1);
     };
-    node.addEventListener("wheel", wheel, { passive: false });
-    return () => node.removeEventListener("wheel", wheel);
+    view.addEventListener("wheel", wheel, { passive: false });
+    return () => view.removeEventListener("wheel", wheel);
   });
   const shownZoom = zoom ?? fitted();
   const menuHandlers = copyable ? imageMenuHandlers(setMenu) : null;
   return <div className="editor-image" data-fit={zoom === null} data-vector={vector}>
-    <div ref={view} className="editor-image-view" tabIndex={0} aria-label={label} onContextMenu={menuHandlers?.onContextMenu}
+    <div ref={setView} className="editor-image-view" tabIndex={0} aria-label={label} onContextMenu={menuHandlers?.onContextMenu}
       onKeyDown={event => {
         menuHandlers?.onKeyDown(event);
         if (copyable && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c" && !event.repeat) {

@@ -1020,9 +1020,10 @@ button.mcp-app-heading:focus-visible { outline: 2px solid var(--accent); outline
 .mcp-app-view[data-border="false"] .mcp-app-frame { background: transparent; }
 .mcp-app-frame iframe { display: block; width: 100%; border: 0; color-scheme: normal; background: transparent; }
 .mcp-app-notice { margin: 0; color: var(--muted); font-size: 12px; }
-.mcp-app-window .app-window-body { display: flex; padding: 0; }
-.mcp-app-window .mcp-app-frame { flex: 1; min-height: 0; display: flex; }
+dialog.mcp-app-window[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.mcp-app-window[open] > .app-window > .app-window-body > .mcp-app-frame { flex: 1 1 0; min-height: 0; display: flex; }
 .mcp-app-window .mcp-app-frame iframe { flex: 1; height: 100%; }
+.mcp-app-window .mcp-app-notice { padding: 14px 16px; }
 .ide-shell [data-tool-phase="completed"], .ide-shell [data-tool-phase="deselected"] { --tool-outcome-color: var(--green); }
 .ide-shell [data-tool-phase="failed"] { --tool-outcome-color: var(--red); }
 .ide-shell [data-tool-phase="canceled"], .ide-shell [data-tool-phase="requested"] { --tool-outcome-color: var(--muted); }
@@ -1674,6 +1675,7 @@ dialog.session-info-dialog > .app-window .session-info-fields dd small { display
 .session-reference-id { margin-inline-start: 6px; font-family: var(--code-font); }
 /* Reminders window: toolbar, schedule list and a create/edit pane. */
 dialog.reminders-dialog[open] > .app-window > .app-window-body { padding: 0; }
+dialog.reminders-dialog[open] > .app-window > .app-window-body > .reminder-page { flex: 1 1 auto; }
 .reminder-page { flex: 1 1 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 12px 16px; overflow: auto; }
 .reminder-page > * { flex-shrink: 0; }
 .reminder-toolbar { display: flex; align-items: center; gap: 8px; }
@@ -2960,6 +2962,7 @@ svg.pele {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M9 21H3v-6'/%3E%3Cpath d='M21 3l-7 7'/%3E%3Cpath d='M3 21l7-7'/%3E%3C/svg%3E") center / contain no-repeat; }
 .markdown-rendered[data-source] > .markdown-block-tools > .markdown-diagram-expand { display: none; }
 dialog.diagram-viewer-dialog[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.diagram-viewer-dialog[open] > .app-window > .app-window-body > .diagram-viewer { flex: 1 1 auto; }
 .diagram-viewer { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
 .diagram-viewer > .editor-image { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .diagram-viewer .editor-image-view { background: var(--panel-2); }
@@ -3687,7 +3690,8 @@ span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-it
 .composer-browser-popover .bp6-menu-item.bp6-selected { background: var(--accent-soft); }
 /* The MCP window of a session: a summary, a filter, then each server with its tools. Green is what the session has. */
 dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
-.mcp-session-page { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+dialog.mcp-session-dialog[open] > .app-window > .app-window-body > .mcp-session-page { flex: 1 1 auto; }
+.mcp-session-page { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: auto; }
 .mcp-session-page > * { flex-shrink: 0; }
 .mcp-session-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 14px 16px 4px; }
 .mcp-session-stat { --stat-color: var(--accent); display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--stat-color) 28%, var(--line)); border-radius: 10px; background: linear-gradient(135deg, color-mix(in srgb, var(--stat-color) 14%, transparent), transparent 70%), var(--panel-2); }
@@ -3698,7 +3702,7 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .mcp-session-stat span { color: var(--muted); font-size: 11.5px; }
 .mcp-session-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .mcp-session-search { flex: 1 1 200px; min-width: 160px; }
-.mcp-session-page > .mcp-session-list { flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 12px 16px; overflow: auto; }
+.mcp-session-page > .mcp-session-list { flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px; min-height: 160px; padding: 12px 16px; overflow: auto; }
 .mcp-session-list > * { flex-shrink: 0; }
 .mcp-session-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 48px 16px; color: var(--muted); font-size: 13px; text-align: center; }
 .mcp-session-server { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
