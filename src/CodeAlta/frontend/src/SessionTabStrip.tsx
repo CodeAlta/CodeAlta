@@ -58,15 +58,20 @@ function markTitleBars(host: HTMLElement) {
   };
   const brand = over(shell?.querySelector(":scope > .window-brand"));
   const actionsElement = shell?.querySelector<HTMLElement>(":scope > .window-actions");
+  const actionsRegion = shell?.querySelector<HTMLElement>(":scope > .window-actions-region");
   const controlsBox = over(shell?.querySelector(":scope > .window-controls"));
   const roomValue = shell?.closest<HTMLElement>(".ide-shell")?.style.getPropertyValue("--window-actions-room");
   const reservedRoom = roomValue ? parseFloat(roomValue) : NaN;
   let actionsLeft: number | null = null;
   if (actionsElement) {
     const box = actionsElement.getBoundingClientRect();
-    // Folded or peeking, use the reserved folded room so crowding agrees with the tab strip padding and never flips during peek.
-    if (box.width > 0 && (Math.abs(box.top - bounds.top) < 2 || Number.isFinite(reservedRoom)))
-      actionsLeft = Number.isFinite(reservedRoom) ? box.right - reservedRoom : box.left;
+    // Folded or peeking, use the reserved folded room anchored to the non-animated exclusion region's right edge
+    // (when present) so the peek slide-in transform never shifts crowding near the 200px threshold.
+    if (box.width > 0 && (Math.abs(box.top - bounds.top) < 2 || Number.isFinite(reservedRoom))) {
+      const regionBox = actionsRegion?.getBoundingClientRect();
+      const actionsRight = regionBox && regionBox.height > 0 ? regionBox.right : box.right;
+      actionsLeft = Number.isFinite(reservedRoom) ? actionsRight - reservedRoom : box.left;
+    }
   }
   if (controlsBox) actionsLeft = actionsLeft === null ? controlsBox.left : Math.min(actionsLeft, controlsBox.left);
   host.querySelectorAll<HTMLElement>(".flexlayout__tabset_tabbar_outer").forEach(bar => {

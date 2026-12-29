@@ -70,6 +70,24 @@ export function createTitleBarFold({ held, changed, timers }: {
 }
 export type TitleBarFoldController = ReturnType<typeof createTitleBarFold>;
 
+/** Horizontal edges and width of a DOM box, in CSS pixels. */
+export type HorizontalBox = Readonly<{ left: number; right: number; width: number }>;
+
+/**
+ * Width of the non-draggable exclusion region that covers the title bar actions box and any visible child
+ * overflowing its left edge (for example a flex item pushed left under `justify-content: flex-end`).
+ * Expressed from `container.right` so horizontal CSS transforms (such as the peek slide-in) cancel out.
+ */
+export function titleBarActionsRegionWidth(container: HorizontalBox, visibleChildren: readonly HorizontalBox[]): number {
+  let width = Math.max(0, container.width);
+  for (const child of visibleChildren) {
+    if (child.width <= 0) continue;
+    const span = container.right - child.left;
+    if (span > width) width = span;
+  }
+  return width <= 0.01 ? 0 : Math.ceil(width - 0.01);
+}
+
 /**
  * Whether the buttons in `box` must stay as they are: the pointer is on them, the keyboard focus is on one, or one of
  * their menus is open. While they all show in their own room, the pointer on the tab strip they share the title bar

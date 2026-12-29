@@ -7,6 +7,8 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
+import { regionChurnScript } from "../regionChurn";
+import { withSessionWindow } from "../sessionWindowHarness";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 test("title bar fold handles touch, pinned-button hover, keyboard order, Escape, narrow plugin attention, and crowded tabs",
@@ -163,9 +165,262 @@ test("title bar fold handles touch, pinned-button hover, keyboard order, Escape,
     await evaluate(rendered);
     const crowdedWhenPeek = await evaluate<boolean>(`!!document.querySelectorAll('.flexlayout__tabset_tabbar_outer')[1]?.hasAttribute('data-titlebar-crowded')`);
     assert.equal(crowdedWhenPeek, false, "peeking keeps the right pane uncrowded");
+
+    // Non-draggable exclusion region: DOM order, styles, coverage across modes/dynamic width changes, hover, and zero churn during peek.
+    await command("Emulation.setDeviceMetricsOverride", { width: 1200, height: 500, deviceScaleFactor: 1, mobile: false });
+    await evaluate(`window.titleBarFixture.setMode('always')`);
+    await evaluate(rendered);
+
+    type RegionState = {
+      exists: boolean;
+      appRegion: string;
+      pointerEvents: string;
+      animationName: string;
+      childCount: number;
+      ariaHidden: string | null;
+      actionsAppRegionCount: number;
+      actionsBeforeDrag: boolean;
+      regionAfterAllDrag: boolean;
+      dragRegionCount: number;
+      region: { left: number; right: number; top: number; bottom: number; width: number; height: number };
+      actions: { left: number; right: number; width: number };
+      minVisibleLeft: number;
+      maxVisibleRight: number;
+      visibleCount: number;
+      clientWidth: number;
+      titlebarHeight: number;
+    };
+    const readRegion = () => evaluate<RegionState>(`(() => {
+      const actions = document.querySelector('.window-actions');
+      const region = document.querySelector('.window-actions-region');
+      const drags = [...document.querySelectorAll('[data-neoastra-drag-region]')];
+      const visible = [...actions.querySelectorAll('button')].map(button => button.getBoundingClientRect()).filter(rect => rect.width > 0);
+      const r = region?.getBoundingClientRect();
+      const a = actions.getBoundingClientRect();
+      const style = region ? getComputedStyle(region) : null;
+      const actionsRegions = [actions, ...actions.querySelectorAll('*')].filter(el => ['drag', 'no-drag'].includes(getComputedStyle(el).getPropertyValue('app-region'))).length;
+      return {
+        exists: !!region,
+        appRegion: style?.getPropertyValue('app-region') ?? '',
+        pointerEvents: style?.pointerEvents ?? '',
+        animationName: style?.animationName ?? '',
+        childCount: region?.childElementCount ?? -1,
+        ariaHidden: region?.getAttribute('aria-hidden') ?? null,
+        actionsAppRegionCount: actionsRegions,
+        actionsBeforeDrag: drags.every(drag => Boolean(actions.compareDocumentPosition(drag) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        regionAfterAllDrag: !!region && drags.every(drag => Boolean(drag.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        dragRegionCount: drags.length,
+        region: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+        actions: { left: a.left, right: a.right, width: a.width },
+        minVisibleLeft: Math.min(...visible.map(rect => rect.left)),
+        maxVisibleRight: Math.max(...visible.map(rect => rect.right)),
+        visibleCount: visible.length,
+        clientWidth: document.documentElement.clientWidth,
+        titlebarHeight: parseFloat(getComputedStyle(actions).height),
+      };
+    })()`);
+
+    const assertCovered = (state: RegionState, context: string) => {
+      assert.equal(state.exists, true, `${context}: exclusion region exists`);
+      assert.equal(state.appRegion, "no-drag", `${context}: exclusion region has app-region: no-drag`);
+      assert.equal(state.pointerEvents, "none", `${context}: exclusion region has pointer-events: none`);
+      assert.equal(state.animationName, "none", `${context}: exclusion region is not animated`);
+      assert.equal(state.childCount, 0, `${context}: exclusion region is one empty box`);
+      assert.equal(state.ariaHidden, "true", `${context}: exclusion region is aria-hidden`);
+      assert.equal(state.actionsAppRegionCount, 0, `${context}: .window-actions and its buttons carry no app-region`);
+      assert.ok(state.dragRegionCount >= 1, `${context}: tab strip drag regions exist`);
+      assert.equal(state.actionsBeforeDrag, true, `${context}: .window-actions stays before drag regions in DOM order`);
+      assert.equal(state.regionAfterAllDrag, true, `${context}: .window-actions-region follows every drag region in DOM order`);
+      assert.ok(state.visibleCount >= 1, `${context}: at least one button is visible`);
+      assert.ok(state.region.left <= state.minVisibleLeft + 0.5, `${context}: region left (${state.region.left}) covers leftmost button (${state.minVisibleLeft})`);
+      assert.ok(state.region.right >= state.maxVisibleRight - 0.5, `${context}: region right (${state.region.right}) covers rightmost button (${state.maxVisibleRight})`);
+      assert.equal(Math.round(state.region.right), state.clientWidth - 138, `${context}: region aligns to --titlebar-inset-end`);
+      assert.equal(Math.round(state.region.top), 0, `${context}: region starts at top of title bar`);
+      assert.ok(Math.round(state.region.height) >= Math.round(state.titlebarHeight), `${context}: region covers title bar height`);
+    };
+
+    const alwaysState = await readRegion();
+    assertCovered(alwaysState, "always mode");
+
+    // Hover feedback and hit-testing: pointer over Home button hits the button (not the exclusion region) and brightens its color.
+    const hoverCheck = await evaluate<{ mutedColor: string; x: number; y: number }>(`(() => {
+      const button = document.querySelector('.window-actions .home-open');
+      const rect = button.getBoundingClientRect();
+      return { mutedColor: getComputedStyle(button).color, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: hoverCheck.x, y: hoverCheck.y });
+    await evaluate(rendered);
+    const hovered = await evaluate<{ matchesHover: boolean; color: string; hitsButton: boolean }>(`(() => {
+      const button = document.querySelector('.window-actions .home-open');
+      const hit = document.elementFromPoint(${hoverCheck.x}, ${hoverCheck.y});
+      return { matchesHover: button.matches(':hover'), color: getComputedStyle(button).color, hitsButton: !!hit && (hit === button || button.contains(hit)) };
+    })()`);
+    assert.equal(hovered.hitsButton, true, "exclusion region with pointer-events: none lets hit-testing reach the button");
+    assert.equal(hovered.matchesHover, true, "hovered title bar button matches :hover");
+    assert.notEqual(hovered.color, hoverCheck.mutedColor, "hovered title bar button brightens from muted color");
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+
+    // Dynamic width changes in always mode: removing/restoring zoom and adding/removing a left-overflowing button (like FleetApprovals).
+    await evaluate(`window.titleBarFixture.setShowZoom(false)`);
+    await evaluate(rendered);
+    const withoutZoom = await readRegion();
+    assertCovered(withoutZoom, "always without zoom");
+    assert.ok(withoutZoom.region.width < alwaysState.region.width, `region shrinks when zoom button is removed: ${withoutZoom.region.width} < ${alwaysState.region.width}`);
+
+    await evaluate(`window.titleBarFixture.setShowZoom(true)`);
+    await evaluate(rendered);
+    const withZoomAgain = await readRegion();
+    assertCovered(withZoomAgain, "always with zoom restored");
+    assert.equal(Math.round(withZoomAgain.region.width), Math.round(alwaysState.region.width));
+
+    await evaluate(`window.titleBarFixture.setShowOverflowButton(true)`);
+    await evaluate(rendered);
+    const withOverflow = await readRegion();
+    assertCovered(withOverflow, "always with left-overflowing Fleet button");
+    assert.ok(withOverflow.region.width > withZoomAgain.region.width, `region expands for left-overflowing child: ${withOverflow.region.width} > ${withZoomAgain.region.width}`);
+
+    await evaluate(`window.titleBarFixture.setShowOverflowButton(false)`);
+    await evaluate(rendered);
+    const overflowRemoved = await readRegion();
+    assertCovered(overflowRemoved, "always after removing left-overflowing button");
+    assert.equal(Math.round(overflowRemoved.region.width), Math.round(alwaysState.region.width));
+
+    // Narrow resize (<1100px folds plugin buttons into More): region stays right-aligned and covers visible buttons.
+    await command("Emulation.setDeviceMetricsOverride", { width: 940, height: 500, deviceScaleFactor: 1, mobile: false });
+    await evaluate(rendered);
+    assertCovered(await readRegion(), "always narrow viewport");
+    await command("Emulation.setDeviceMetricsOverride", { width: 1200, height: 500, deviceScaleFactor: 1, mobile: false });
+    await evaluate(rendered);
+
+    // Folded mode: region shrinks to handle + pinned attention items, freeing drag space to the left.
+    await evaluate(`window.titleBarFixture.setMode('auto')`);
+    await evaluate(`document.querySelector('.window-actions .home-open').focus()`);
+    await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    assert.equal(await wait(`document.querySelector('.window-actions')?.getAttribute('data-fold') === 'folded'`), true);
+    await evaluate(rendered);
+    const foldedState = await readRegion();
+    assertCovered(foldedState, "folded mode");
+    assert.ok(foldedState.region.width < alwaysState.region.width - 60, `folded region shrinks to free drag space: ${foldedState.region.width} vs ${alwaysState.region.width}`);
+
+    // Dynamic zoom badge while folded: region widens when zoom != 100% and shrinks back at 100%.
+    await evaluate(`window.titleBarFixture.setZoom(125)`);
+    assert.equal(await wait(`document.querySelector('.window-zoom')?.getAttribute('data-zoomed') === 'true'`), true);
+    await evaluate(rendered);
+    const foldedZoomed = await readRegion();
+    assertCovered(foldedZoomed, "folded mode with pinned zoom");
+    assert.ok(foldedZoomed.region.width > foldedState.region.width + 20, `folded region widens for pinned zoom: ${foldedZoomed.region.width} > ${foldedState.region.width}`);
+    await evaluate(`window.titleBarFixture.setZoom(100)`);
+    await evaluate(rendered);
+    assert.equal(Math.round((await readRegion()).region.width), Math.round(foldedState.region.width), "folded region shrinks back when zoom returns to 100%");
+
+    // Peek transition: opening peek runs the 120ms window-actions-peek animation on .window-actions while the no-drag region box
+    // is already sized before paint and moves on ZERO frames (no region churn on Windows).
+    // Explicitly emulate no-preference so hosts with OS reduced-motion enabled still exercise the peek animation.
+    await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+    const peekChurn = await evaluate<{ moved: number; frames: number; regions: number; changes: unknown[]; animated: boolean; widthAtCommit: number }>(`(async () => {
+      const actions = document.querySelector('.window-actions');
+      const region = document.querySelector('.window-actions-region');
+      const committed = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (actions.getAttribute('data-fold') === 'peek') { observer.disconnect(); resolve(true); }
+        });
+        observer.observe(actions, { attributes: true, attributeFilter: ['data-fold'] });
+      });
+      document.querySelector('.window-actions-handle').click();
+      await committed;
+      const widthAtCommit = region.getBoundingClientRect().width;
+      const animated = actions.getAnimations().some(animation => animation.animationName === 'window-actions-peek');
+      const churn = await ${regionChurnScript(400, 15)};
+      return { ...churn, animated, widthAtCommit };
+    })()`);
+    assert.equal(await foldState(), "peek");
+    assert.equal(peekChurn.animated, true, "window-actions-peek animation ran on .window-actions");
+    assert.ok(peekChurn.widthAtCommit > foldedState.region.width + 60, `exclusion region resized before frame 1: ${peekChurn.widthAtCommit} vs ${foldedState.region.width}`);
+    assert.ok(peekChurn.frames >= 15 && peekChurn.regions >= 1, `regions were measured during peek: ${JSON.stringify(peekChurn)}`);
+    assert.equal(peekChurn.moved, 0, `window-actions-peek animation must not move any app-region box: ${JSON.stringify(peekChurn)}`);
+    const peekState = await readRegion();
+    assertCovered(peekState, "peek mode");
+    assert.ok(peekState.region.width > foldedState.region.width + 60, `peek region expands to cover all revealed buttons: ${peekState.region.width} > ${foldedState.region.width}`);
+
+    // Near-threshold crowding during peek animation: a right pane 1-2px below the 200px crowded threshold while folded
+    // must stay crowded during the 6px peek slide-in (because crowding anchors to the non-animated region's right edge).
+    await evaluate(`document.querySelector('.window-actions-handle').click()`);
+    assert.equal(await foldState(), "folded");
+    // Start in the narrow (<1100px) breakpoint so plugin-button folding does not alter --window-actions-room after computing width.
+    await command("Emulation.setDeviceMetricsOverride", { width: 900, height: 500, deviceScaleFactor: 1, mobile: false });
+    await evaluate(rendered);
+    const thresholdWidth = await evaluate<number>(`(() => {
+      const pane = document.querySelectorAll('.flexlayout__tabset')[1].getBoundingClientRect();
+      const region = document.querySelector('.window-actions-region').getBoundingClientRect();
+      const room = parseFloat(document.querySelector('.ide-shell').style.getPropertyValue('--window-actions-room'));
+      const covered = pane.right - (region.right - room);
+      const ratio = pane.width / document.documentElement.clientWidth;
+      // Target pane.width - covered = 198px (2px under the 200px crowded threshold, within the 6px peek slide-in range).
+      return Math.round((198 + covered) / ratio);
+    })()`);
+    await command("Emulation.setDeviceMetricsOverride", { width: thresholdWidth, height: 500, deviceScaleFactor: 1, mobile: false });
+    await evaluate(rendered);
+    assert.equal(await evaluate<boolean>(`!!document.querySelectorAll('.flexlayout__tabset_tabbar_outer')[1]?.hasAttribute('data-titlebar-crowded')`), true, "pane just under 200px threshold is crowded while folded");
+    const crowdedDuringPeek = await evaluate<{ flipped: boolean; afterPeek: boolean }>(`(async () => {
+      const bar = document.querySelectorAll('.flexlayout__tabset_tabbar_outer')[1];
+      let flipped = false;
+      const crowdObserver = new MutationObserver(() => {
+        if (!bar.hasAttribute('data-titlebar-crowded')) flipped = true;
+      });
+      crowdObserver.observe(bar, { attributes: true, attributeFilter: ['data-titlebar-crowded'] });
+      document.querySelector('.window-actions-handle').click();
+      // Force crowding recomputation mid-animation via the titleBarRoomChangedEvent while translateX is active.
+      for (let i = 0; i < 6; i++) {
+        window.dispatchEvent(new Event('codealta:titlebar-room-changed'));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      crowdObserver.disconnect();
+      return { flipped, afterPeek: bar.hasAttribute('data-titlebar-crowded') };
+    })()`);
+    assert.deepEqual(crowdedDuringPeek, { flipped: false, afterPeek: true }, "6px peek slide-in never flips crowding near the 200px threshold");
   } finally {
     socket?.close();
     await endBrowser(browser);
     await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
+});
+
+test("main window places title bar no-drag region after split tab strips without moving TitleBarActions", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  await withSessionWindow({ settingsFixtureOwned: "true", "codealta.desktop.title-bar-buttons.v1": "always" }, async ({ evaluate, until, press, session, title, exceptions }) => {
+    await until(`!!${session("two")} && ${session("one")}.getAttribute('aria-pressed')==='true'`, "the selected project with session one open");
+    await press(session("two"), 2);
+    await until(`document.querySelectorAll('.session-dock [data-neoastra-drag-region]').length === 1`, "the top tab strip is a drag region");
+
+    // Split right so a second top tab strip with data-neoastra-drag-region mounts dynamically.
+    await press(title("two - Project"), 1, "right");
+    await until(`document.querySelector('.session-tab-popup')`, "the menu of a tab");
+    await press(`[...document.querySelectorAll('.session-tab-popup [role="menuitem"]')].find(item => item.textContent.trim() === 'Split right')`);
+    await until(`document.querySelectorAll('.session-dock [data-neoastra-drag-region]').length === 2`, "two split tab strips in the title row");
+
+    const check = await evaluate(`(() => {
+      const actions = document.querySelector('.workspace-shell > .window-actions');
+      const region = document.querySelector('.workspace-shell > .window-actions-region');
+      const drags = [...document.querySelectorAll('.session-dock [data-neoastra-drag-region]')];
+      const r = region.getBoundingClientRect();
+      const visible = [...actions.querySelectorAll('button')].map(button => button.getBoundingClientRect()).filter(rect => rect.width > 0);
+      const style = getComputedStyle(region);
+      return {
+        actionsBeforeAllDrag: drags.every(drag => Boolean(actions.compareDocumentPosition(drag) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        regionAfterAllDrag: drags.every(drag => Boolean(drag.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        appRegion: style.getPropertyValue('app-region'),
+        pointerEvents: style.pointerEvents,
+        coversVisible: visible.length > 0 && visible.every(rect => r.left <= rect.left + 0.5 && r.right >= rect.right - 0.5 && r.top <= rect.top + 0.5 && r.bottom >= rect.bottom - 0.5),
+      };
+    })()`);
+
+    assert.deepEqual(check, {
+      actionsBeforeAllDrag: true,
+      regionAfterAllDrag: true,
+      appRegion: "no-drag",
+      pointerEvents: "none",
+      coversVisible: true,
+    });
+    assert.deepEqual(exceptions, []);
+  });
 });

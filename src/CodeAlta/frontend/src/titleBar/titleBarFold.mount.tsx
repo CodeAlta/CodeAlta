@@ -12,10 +12,15 @@ import { createSessionTabModel } from "../sessionTabLayout";
 import { emptySessionTabs } from "../sessionTabs";
 import { fileNodeId, type FileTab, type FileTabs } from "../fileTabs";
 import { WindowZoom } from "../WindowZoom";
+import { dragRegionRules } from "../regionChurn";
 import { TitleBarActions } from "./TitleBarActions";
 import type { TitleBarButtons } from "./titleBarFold";
 import { PluginButtons } from "../pluginButtons/PluginButtons";
 import { PluginButtonsContext, createHiddenButtons, type PluginButtonsHost } from "../pluginButtons/pluginButtonModel";
+
+const dragSheet = new CSSStyleSheet();
+dragSheet.replaceSync(dragRegionRules);
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, dragSheet];
 
 const projects = [
   { id: "p1", name: "Alpha", path: "/fixture/p1", archived: false },
@@ -65,28 +70,34 @@ function Fixture() {
   });
   const [mode, setMode] = useState<TitleBarButtons>("auto");
   const [zoom, setZoom] = useState(100);
+  const [showZoom, setShowZoom] = useState(true);
+  const [showOverflowButton, setShowOverflowButton] = useState(false);
   Object.assign(window, {
     titleBarFixture: {
       setMode,
       setZoom,
+      setShowZoom,
+      setShowOverflowButton,
       getWindowEscapes: () => windowEscapes,
       resetWindowEscapes: () => { windowEscapes = 0; },
     },
   });
   return <PluginButtonsContext.Provider value={pluginHost}>
-    <div className="ide-shell" data-window-zoom="" style={{ position: "relative", width: "100vw", height: "100vh" }}>
+    <div className="ide-shell" data-window-zoom={showZoom ? "" : undefined} style={{ position: "relative", width: "100vw", height: "100vh" }}>
       <div className="workspace-shell" style={{ position: "relative", width: "100%", height: "100%" }}>
+        {/* Placed before the dock in DOM order, matching main.tsx so keyboard order and app-region ordering match production. */}
+        <TitleBarActions mode={mode}>
+          {showOverflowButton && <Button variant="minimal" size="small" className="fleet-approvals-button" icon={<AppIcon name="server" size={16} />} aria-label="Fleet" />}
+          <PluginButtons place="TitleBar" context={{ projectId: "p1", sessionId: null }} />
+          <Button variant="minimal" size="small" className="home-open" icon={<AppIcon name="home" size={16} />} aria-label="Home" />
+          <Button variant="minimal" size="small" className="documentation-open" icon={<AppIcon name="documentation" size={16} />} aria-label="Documentation" />
+          {showZoom && <WindowZoom zoom={zoom} run={() => { }} />}
+          <Button variant="minimal" size="small" className="theme-switch" icon={<AppIcon name="themeDark" size={16} />} aria-label="Theme" />
+        </TitleBarActions>
         <main className="content" style={{ gridArea: "content", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, width: "100%", height: "100%" }}>
           <SessionTabStrip layout={layout} state={sessions} snapshot={snapshot} files={files} capture={() => () => true}
             select={() => { }} close={() => { }} reopen={() => { }} renderFile={tab => <div>{tab.projectId}</div>}>New session</SessionTabStrip>
         </main>
-        <TitleBarActions mode={mode}>
-          <PluginButtons place="TitleBar" context={{ projectId: "p1", sessionId: null }} />
-          <Button variant="minimal" size="small" className="home-open" icon={<AppIcon name="home" size={16} />} aria-label="Home" />
-          <Button variant="minimal" size="small" className="documentation-open" icon={<AppIcon name="documentation" size={16} />} aria-label="Documentation" />
-          <WindowZoom zoom={zoom} run={() => { }} />
-          <Button variant="minimal" size="small" className="theme-switch" icon={<AppIcon name="themeDark" size={16} />} aria-label="Theme" />
-        </TitleBarActions>
       </div>
     </div>
   </PluginButtonsContext.Provider>;

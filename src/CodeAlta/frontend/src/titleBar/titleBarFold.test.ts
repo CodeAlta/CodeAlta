@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTitleBarFold, launchMilliseconds, leaveMilliseconds, type TitleBarFold } from "./titleBarFold";
+import { createTitleBarFold, launchMilliseconds, leaveMilliseconds, titleBarActionsRegionWidth, type TitleBarFold } from "./titleBarFold";
 
 /** A fold over timers the test runs by hand, and a hold it sets. */
 function fixture() {
@@ -120,4 +120,29 @@ test("a fold stopped before the end of the launch starts it again from the begin
   assert.equal(fold.get(), "shown", "the buttons are still shown for the launch");
   advance(launchMilliseconds);
   assert.equal(fold.get(), "folded");
+});
+
+test("titleBarActionsRegionWidth covers the actions box and left-overflowing visible children without transform jitter", () => {
+  assert.equal(titleBarActionsRegionWidth({ left: 920, right: 1062, width: 142 }, [
+    { left: 932, right: 960, width: 28 },
+    { left: 1034, right: 1062, width: 28 },
+  ]), 142);
+  // A flex child overflowing to the left under justify-content: flex-end expands the exclusion width.
+  assert.equal(titleBarActionsRegionWidth({ left: 920, right: 1062, width: 142 }, [
+    { left: 902, right: 930, width: 28 },
+    { left: 932, right: 960, width: 28 },
+  ]), 160);
+  // Hidden children (display: none -> width 0, left 0) must not stretch the region across the title bar.
+  assert.equal(titleBarActionsRegionWidth({ left: 1040, right: 1062, width: 22 }, [
+    { left: 0, right: 0, width: 0 },
+    { left: 1040, right: 1062, width: 22 },
+  ]), 22);
+  // Horizontal CSS transforms (e.g. peek translateX) shift both edges identically and cancel out cleanly.
+  const shift = 2.37123;
+  assert.equal(titleBarActionsRegionWidth({ left: 920 + shift, right: 1062 + shift, width: 142 }, [
+    { left: 902 + shift, right: 930 + shift, width: 28 },
+  ]), 160);
+  // Subpixel widths round up so no button edge sticks out of the no-drag region, while empty boxes stay 0.
+  assert.equal(titleBarActionsRegionWidth({ left: 919.6, right: 1062, width: 142.4 }, []), 143);
+  assert.equal(titleBarActionsRegionWidth({ left: 1062, right: 1062, width: 0 }, []), 0);
 });

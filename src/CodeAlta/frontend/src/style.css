@@ -2270,6 +2270,10 @@ dialog.open-project-dialog[open] > .app-window > .app-window-body > .move-sessio
 .activity-rail-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
 .bp6-menu-item .activity-rail-dot { position: static; display: inline-block; box-shadow: none; }
 .window-actions { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px)); height: var(--titlebar-height); }
+/* Non-animated exclusion region portalled to the end of `.workspace-shell` (after the tab strip's drag region in DOM order)
+   so Chromium/WebView2 subtracts the title bar buttons from HTCAPTION without changing keyboard tab order or moving a window
+   region box during the peek animation. */
+.window-actions-region { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); height: var(--titlebar-height); pointer-events: none; app-region: no-drag; }
 .window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; }
 /* Its buttons are muted until pointed at, active or open, in both themes. The rules have the weight of Blueprint's colors of
    a minimal button of the dark theme (`.bp6-dark .bp6-button.bp6-minimal`, with `:hover` or `.bp6-active`), which come
