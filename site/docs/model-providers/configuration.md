@@ -29,7 +29,7 @@ A type your version of CodeAlta does not know, one a newer version added, leaves
 | `api_key` / `api_key_secret` / `api_key_env` | The API key, the [secret](../secrets/readme.md) of this computer that holds it, or the environment variable that holds it, in this order. Prefer `api_key_secret` or `api_key_env`. |
 | `api_url` | Endpoint. Azure OpenAI, Codex and Copilot require HTTPS, except on localhost. |
 | `max_concurrent_requests` | The most requests the provider gets at once; the others wait their turn. See [Requests at once](#requests-at-once). Missing means no limit, 16 for `codex`. |
-| `network_timeout_seconds` | Network timeout of `openai-chat`, `openai-responses`, `azure-openai`, `codex` and `llama-cpp`; 100 seconds when unset. |
+| `network_timeout_seconds` | Network timeout of `openai-chat`, `openai-responses`, `azure-openai` and `llama-cpp`, 100 seconds when unset; for `codex`, the longest time of a whole response, without a limit when unset. |
 | `protocol_trace` | Traces the requests of the OpenAI, Codex and Copilot providers. |
 | `models_dev_provider_id` | The models.dev provider that describes the models. |
 | `single_model_id` | The one model of an endpoint that lists none. |

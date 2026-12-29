@@ -123,6 +123,7 @@ Sign in with **Sign in with the browser** (CodeAlta Desktop) or **Continue with 
 - **`invalid_grant` at the first sign-in**: sign in again; the retry reuses the same registration.
 - **Credentials of an older CodeAlta**: they are not imported; sign in again. Remove an old `auth_source` or set `auth_source = "codealta_oauth"`.
 - **Sign out** revokes the session and clears the tokens. When the revocation cannot be confirmed, disconnect CodeAlta in ChatGPT Settings.
+- **A response that stops**: CodeAlta asks again when the connection breaks or sends nothing for 5 minutes. OpenAI also ends a response that runs for about 15 minutes; CodeAlta asks again twice, then the run fails. If it happens often, use a lower reasoning effort or ask for smaller steps.
 
 Credentials are written under CodeAlta's state folder, protected with Windows DPAPI or owner-only permissions on Unix: never copy them into source control or a report. Plan usage is at [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage); to see it in CodeAlta, see [Subscription usage](readme.md#subscription-usage). For a second account whose Codex CLI uses another folder, set `codex_home` to that folder.
 

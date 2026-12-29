@@ -25,6 +25,7 @@ internal sealed class CodexSubscriptionHttpStreamSession
     private readonly CodexSubscriptionRequestContext _requestContext;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
+    private readonly TimeSpan _idleTimeout;
     private readonly OpenAIProtocolTraceLogger? _trace;
 
     public CodexSubscriptionHttpStreamSession(
@@ -42,6 +43,7 @@ internal sealed class CodexSubscriptionHttpStreamSession
         _authManager = authManager;
         _requestContext = requestContext;
         _httpClient = CodexSubscriptionHttpRequestFactory.ResolveHttpClient(provider, out _ownsHttpClient);
+        _idleTimeout = provider.ResponsesStreamIdleTimeout ?? OpenAIResponsesTurnExecutor.DefaultStreamIdleTimeout;
         _trace = trace;
     }
 
@@ -51,13 +53,14 @@ internal sealed class CodexSubscriptionHttpStreamSession
     {
         ArgumentNullException.ThrowIfNull(options);
         using var timeoutSource = CreateTimeoutSource(cancellationToken);
-        var effectiveCancellation = timeoutSource?.Token ?? cancellationToken;
+        using var idle = new IdleTimeout(_idleTimeout, timeoutSource?.Token ?? cancellationToken);
+        var effectiveCancellation = idle.Token;
         var request = await CreateRequestAsync(options, compress: IsOpenAIEndpoint(_provider.BaseUri), effectiveCancellation).ConfigureAwait(false);
         HttpResponseMessage? response = null;
         try
         {
             TraceRequest(request);
-            response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveCancellation).ConfigureAwait(false);
+            response = await idle.WaitAsync(() => _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveCancellation)).ConfigureAwait(false);
             TraceResponse(response);
             if (response.StatusCode == HttpStatusCode.UnsupportedMediaType && request.Content?.Headers.ContentEncoding.Count > 0)
             {
@@ -67,7 +70,7 @@ internal sealed class CodexSubscriptionHttpStreamSession
                 request.Dispose();
                 request = await CreateRequestAsync(options, compress: false, effectiveCancellation).ConfigureAwait(false);
                 TraceRequest(request);
-                response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveCancellation).ConfigureAwait(false);
+                response = await idle.WaitAsync(() => _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveCancellation)).ConfigureAwait(false);
                 TraceResponse(response);
             }
 
@@ -79,8 +82,10 @@ internal sealed class CodexSubscriptionHttpStreamSession
 
             yield return CodexProtocolEventParser.CreateInitialHttpEvent(response);
             await using var stream = await response.Content.ReadAsStreamAsync(effectiveCancellation).ConfigureAwait(false);
-            await foreach (var sseEvent in SseParser.Create(stream).EnumerateAsync(effectiveCancellation).ConfigureAwait(false))
+            await using var events = SseParser.Create(stream).EnumerateAsync(effectiveCancellation).GetAsyncEnumerator(CancellationToken.None);
+            while (await idle.WaitAsync(() => events.MoveNextAsync().AsTask()).ConfigureAwait(false))
             {
+                var sseEvent = events.Current;
                 if (string.Equals(sseEvent.Data, "[DONE]", StringComparison.Ordinal))
                 {
                     yield break;
@@ -107,6 +112,37 @@ internal sealed class CodexSubscriptionHttpStreamSession
                 _httpClient.Dispose();
             }
         }
+    }
+
+    // Ends a wait for the endpoint, for its response or for the next event of its stream, that lasts too long: a
+    // connection can stay open and send nothing more. The time between two waits does not count.
+    private sealed class IdleTimeout(TimeSpan timeout, CancellationToken cancellationToken) : IDisposable
+    {
+        private readonly CancellationTokenSource _source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        public CancellationToken Token => _source.Token;
+
+        public async Task<T> WaitAsync<T>(Func<Task<T>> wait)
+        {
+            _source.CancelAfter(timeout);
+            try
+            {
+                return await wait().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && _source.IsCancellationRequested)
+            {
+                throw new OpenAIResponsesTransportException(
+                    OpenAIResponsesTransportErrorCode.StreamIdleTimeout,
+                    $"ChatGPT/Codex sent nothing for {timeout}: the request was ended.",
+                    ex);
+            }
+            finally
+            {
+                _source.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void Dispose() => _source.Dispose();
     }
 
     // What a trace says of an event beyond its size: the status, the model and the service tier of the response an event

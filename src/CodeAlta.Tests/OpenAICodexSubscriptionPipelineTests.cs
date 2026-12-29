@@ -1036,7 +1036,7 @@ public sealed class OpenAICodexSubscriptionPipelineTests
         return response;
     }
 
-    private static CodexSubscriptionHttpStreamSession CreateHttpStreamSession(string stateRoot, HttpClient httpClient)
+    private static CodexSubscriptionHttpStreamSession CreateHttpStreamSession(string stateRoot, HttpClient httpClient, TimeSpan? idleTimeout = null)
     {
         var provider = new OpenAIProviderOptions
         {
@@ -1044,6 +1044,7 @@ public sealed class OpenAICodexSubscriptionPipelineTests
             BaseUri = new Uri("https://api.openai.com/v1"),
             StateRootPath = stateRoot,
             HttpClient = httpClient,
+            ResponsesStreamIdleTimeout = idleTimeout,
             CodexSubscription = new OpenAICodexSubscriptionOptions
             {
                 Experimental = true,
@@ -1302,7 +1303,35 @@ public sealed class OpenAICodexSubscriptionPipelineTests
                     CancellationToken.None))
             .ConfigureAwait(false);
 
-        Assert.AreEqual(OpenAIResponsesTransportErrorCode.WebSocketReceiveIdleTimeout, exception.ErrorCode);
+        Assert.AreEqual(OpenAIResponsesTransportErrorCode.StreamIdleTimeout, exception.ErrorCode);
+    }
+
+    [TestMethod]
+    public async Task HttpStreamSession_TimesOutWhenTheResponseIsSilent()
+    {
+        using var temp = TempDirectory.Create();
+        await SaveCredentialAsync(temp.Path).ConfigureAwait(false);
+        using var httpClient = new HttpClient(new ScriptedHttpMessageHandler(
+            static () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SilentStream()) }));
+        var session = CreateHttpStreamSession(temp.Path, httpClient, idleTimeout: TimeSpan.FromMilliseconds(10));
+
+        var exception = await Assert.ThrowsExactlyAsync<OpenAIResponsesTransportException>(
+                () => session.CreateResponseStreamingAsync(
+                    new OpenAI.Responses.CreateResponseOptions { Model = "gpt-5.3-codex", StreamingEnabled = true },
+                    CancellationToken.None).ToListAsync().AsTask())
+            .ConfigureAwait(false);
+
+        Assert.AreEqual(OpenAIResponsesTransportErrorCode.StreamIdleTimeout, exception.ErrorCode);
+    }
+
+    // A connection that stays open and sends nothing more.
+    private sealed class SilentStream : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
     }
 
     [TestMethod]

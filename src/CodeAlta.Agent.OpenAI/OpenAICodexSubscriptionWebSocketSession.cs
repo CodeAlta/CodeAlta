@@ -500,7 +500,7 @@ internal sealed class OpenAICodexSubscriptionWebSocketSession : IOpenAIResponses
         if (idleTimeout <= TimeSpan.Zero)
         {
             throw new OpenAIResponsesTransportException(
-                OpenAIResponsesTransportErrorCode.WebSocketReceiveIdleTimeout,
+                OpenAIResponsesTransportErrorCode.StreamIdleTimeout,
                 "Codex subscription WebSocket did not receive a message before the configured idle timeout elapsed.");
         }
 
@@ -513,7 +513,7 @@ internal sealed class OpenAICodexSubscriptionWebSocketSession : IOpenAIResponses
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
         {
             throw new OpenAIResponsesTransportException(
-                OpenAIResponsesTransportErrorCode.WebSocketReceiveIdleTimeout,
+                OpenAIResponsesTransportErrorCode.StreamIdleTimeout,
                 $"Codex subscription WebSocket did not receive a message within {idleTimeout}.",
                 ex);
         }

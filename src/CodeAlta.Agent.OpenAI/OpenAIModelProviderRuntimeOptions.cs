@@ -189,7 +189,8 @@ public sealed class OpenAIProviderOptions
 
     internal Func<OpenAIResponsesWebSocketSessionFactoryContext, ValueTask<IOpenAIResponsesWebSocketSession>>? ResponsesWebSocketSessionFactory { get; set; }
 
-    internal TimeSpan? ResponsesWebSocketIdleTimeout { get; set; }
+    // How long a Codex stream may send nothing; OpenAIResponsesTurnExecutor.DefaultStreamIdleTimeout when null.
+    internal TimeSpan? ResponsesStreamIdleTimeout { get; set; }
 
     internal string? StateRootPath { get; set; }
 

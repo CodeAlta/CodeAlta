@@ -6009,7 +6009,7 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
             ProviderKey = "codex",
             ResponsesClientFactory = _ => new RecordingOpenAIResponseClient([]),
             ResponsesWebSocketSessionFactory = _ => ValueTask.FromResult<IOpenAIResponsesWebSocketSession>(sessions.Dequeue()),
-            ResponsesWebSocketIdleTimeout = TimeSpan.Zero,
+            ResponsesStreamIdleTimeout = TimeSpan.Zero,
             CodexSubscription = new OpenAICodexSubscriptionOptions
             {
                 Experimental = true,
@@ -8025,6 +8025,139 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         Assert.IsTrue(reconnect.Details.Value.GetProperty("discardDraft").GetBoolean());
         Assert.AreEqual(deltas[0].AttemptId, reconnect.Details.Value.GetProperty("draftAttemptId").GetString());
         Assert.AreEqual("Retried answer.", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
+    }
+
+    public static IEnumerable<object[]> CutStreams =>
+    [
+        [CreatePrematureResponseEndException()],
+        [CreateConnectionResetException()],
+    ];
+
+    // The tools of a response run after its turn returned: nothing ran of a call whose stream was cut.
+    [TestMethod]
+    [DynamicData(nameof(CutStreams))]
+    public async Task OpenAIResponsesTurnExecutor_ACodexStreamCutAfterAToolCall_IsAskedAgain(Exception cut)
+    {
+        var responsesClient = new PartiallyFailingThenSuccessOpenAIResponseClient(
+            CreateOutputItemDoneUpdate(0, ResponseItem.CreateFunctionCallItem("call-cut", "inspect_file", BinaryData.FromString("""{"path":"README.md"}"""))),
+            cut,
+            [CreateTextOnlyAssistantResponseUpdate("response-retried", "gpt-5.3-codex", "Retried answer.")]);
+        var executor = new OpenAIResponsesTurnExecutor(CreateCodexHttpOptions(responsesClient));
+
+        var response = await executor.ExecuteTurnAsync(CreateCodexTurnRequest(), static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
+
+        Assert.AreEqual(2, responsesClient.RequestCount);
+        Assert.AreEqual("Retried answer.", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
+        Assert.IsFalse(response.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>().Any());
+    }
+
+    [TestMethod]
+    public void OpenAIResponsesTurnExecutor_AConnectionReset_IsAnUnavailableProvider()
+        => Assert.AreEqual(AgentFailureKind.Unavailable, OpenAIResponsesTurnExecutor.ClassifyFailure(CreateConnectionResetException())?.Kind);
+
+    // .NET reports a read stopped by its token as an aborted socket: it is the stop of the run, not an outage, which
+    // would continue the run on a fallback provider.
+    [TestMethod]
+    public async Task OpenAIResponsesTurnExecutor_StoppingACodexTurn_IsACancellation()
+    {
+        using var stop = new CancellationTokenSource();
+        var responsesClient = new PartiallyFailingThenSuccessOpenAIResponseClient(
+            CreateOutputTextDeltaUpdate(itemId: "msg_1", delta: "partial"),
+            CreateTransportAbortedTaskCanceledException(),
+            [CreateTextOnlyAssistantResponseUpdate("response-unexpected", "gpt-5.3-codex", "Unexpected.")]);
+        var executor = new OpenAIResponsesTurnExecutor(CreateCodexHttpOptions(responsesClient));
+        var sessionUpdates = new List<AgentTurnSessionUpdate>();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => executor.ExecuteTurnAsync(
+            CreateCodexTurnRequest(),
+            (_, _) =>
+            {
+                stop.Cancel();
+                return ValueTask.CompletedTask;
+            },
+            (update, _) =>
+            {
+                sessionUpdates.Add(update);
+                return ValueTask.CompletedTask;
+            },
+            stop.Token)).ConfigureAwait(false);
+
+        Assert.AreEqual(1, responsesClient.RequestCount);
+        Assert.IsEmpty(sessionUpdates);
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponsesTurnExecutor_ASilentCodexStream_IsAskedAgain()
+    {
+        var responsesClient = new FlakyOpenAIResponseClient(
+            [new OpenAIResponsesTransportException(OpenAIResponsesTransportErrorCode.StreamIdleTimeout, "Silent.")],
+            [CreateTextOnlyAssistantResponseUpdate("response-retried", "gpt-5.3-codex", "Retried answer.")]);
+        var executor = new OpenAIResponsesTurnExecutor(CreateCodexHttpOptions(responsesClient));
+        var sessionUpdates = new List<AgentTurnSessionUpdate>();
+
+        _ = await executor.ExecuteTurnAsync(
+            CreateCodexTurnRequest(),
+            static (_, _) => ValueTask.CompletedTask,
+            (update, _) =>
+            {
+                sessionUpdates.Add(update);
+                return ValueTask.CompletedTask;
+            }).ConfigureAwait(false);
+
+        Assert.AreEqual(2, responsesClient.RequestCount);
+        Assert.AreEqual("The provider stopped sending its response: reconnecting to ChatGPT/Codex in 2 s... 1/6", sessionUpdates.Single().Message);
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponsesTurnExecutor_ACodexStreamCutAfterMinutes_IsAskedAgainTwiceOnly()
+    {
+        var responsesClient = new RecordingOpenAIResponseClient([]);
+        var executor = new OpenAIResponsesTurnExecutor(
+            CreateCodexHttpOptions(responsesClient),
+            timeProvider: new LeapingClock(TimeSpan.FromMinutes(15)));
+        var sessionUpdates = new List<AgentTurnSessionUpdate>();
+
+        var exception = await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(() => executor.ExecuteTurnAsync(
+            CreateCodexTurnRequest(),
+            static (_, _) => ValueTask.CompletedTask,
+            (update, _) =>
+            {
+                sessionUpdates.Add(update);
+                return ValueTask.CompletedTask;
+            })).ConfigureAwait(false);
+
+        Assert.HasCount(3, responsesClient.Requests);
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "The response of the provider was cut off after 15 minutes: reconnecting to ChatGPT/Codex in 2 s... 1/2",
+                "The response of the provider was cut off after 15 minutes: reconnecting to ChatGPT/Codex in 4 s... 2/2",
+            },
+            sessionUpdates.Select(static update => update.Message).ToArray());
+        StringAssert.Contains(exception.Failure.Message, "after 15 minutes");
+        Assert.AreEqual(AgentFailureKind.Unavailable, exception.Failure.Failure?.Kind);
+    }
+
+    private static OpenAIProviderOptions CreateCodexHttpOptions(ResponsesClient responsesClient)
+        => new()
+        {
+            ProviderKey = "codex",
+            ResponsesClientFactory = _ => responsesClient,
+            CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "http" },
+            RetryDelayAsync = static (_, _) => Task.CompletedTask,
+        };
+
+    private static IOException CreateConnectionResetException()
+        => new("Unable to read data from the transport connection: Connection reset by peer.", new SocketException((int)SocketError.ConnectionReset));
+
+    // Each look at the time is this much later than the one before it.
+    private sealed class LeapingClock(TimeSpan leap) : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Add(ref _ticks, leap.Ticks);
     }
 
     private static FileSystemAgentSessionStore CreateSessionStore(string stateRootPath)

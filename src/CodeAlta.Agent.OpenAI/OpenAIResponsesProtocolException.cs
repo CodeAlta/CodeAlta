@@ -27,7 +27,7 @@ internal sealed class OpenAIResponsesProtocolException : InvalidOperationExcepti
 internal enum OpenAIResponsesTransportErrorCode
 {
     WebSocketConnectTimeout,
-    WebSocketReceiveIdleTimeout,
+    StreamIdleTimeout,
 }
 
 internal sealed class OpenAIResponsesTransportException : TimeoutException

@@ -31,7 +31,12 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private static readonly TimeSpan CodexBaseRetryDelay = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan MaxApiKeyStreamRetryDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan WebSocketFallbackCooldown = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan DefaultWebSocketIdleTimeout = TimeSpan.FromMinutes(5);
+    // How long a Codex stream may send nothing, over either transport: the limit of Codex CLI.
+    internal static readonly TimeSpan DefaultStreamIdleTimeout = TimeSpan.FromMinutes(5);
+    // A stream cut after this long was most likely ended by the endpoint, which stops a response at 15 minutes
+    // (openai/codex#51886), or fell silent. Another request can take as long again, so it is sent fewer times.
+    private static readonly TimeSpan LongStreamDuration = TimeSpan.FromMinutes(5);
+    private const int MaxLongStreamRetries = 2;
     private static readonly Random SharedRandom = Random.Shared;
     private const string WebSocketErrorCodeDataKey = "OpenAI.WebSocketErrorCode";
     private const string WebSocketErrorPayloadDataKey = "OpenAI.WebSocketErrorPayload";
@@ -112,6 +117,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         var attemptsSent = 0;
         OpenAIResponsesTransport? lastTransport = null;
         string? lastRequestId = null;
+        var lastStreamDuration = TimeSpan.Zero;
         try
         {
             // Asked without a model, the Codex endpoint answers "The 'None' model is not supported": say what is missing.
@@ -130,6 +136,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             // A connection that cannot be made or breaks is asked again on a budget of its own, long enough to outlast
             // a network outage of a minute (TransportRetryDelaySeconds).
             var transportRetries = 0;
+            var longStreamRetries = 0;
             var refreshedCredentialAfterUnauthorized = false;
             var activatedHttpFallbackAfterWebSocketRetries = false;
             var prunedAudio = false;
@@ -141,6 +148,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 var initialTransport = ResolveInitialTransport(request);
                 attemptsSent++;
                 lastRequestId = null;
+                lastStreamDuration = TimeSpan.Zero;
                 try
                 {
                     var turnState = requestContext?.TurnState;
@@ -198,6 +206,19 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     {
                         lastTransport = transport;
                         attemptState.Transport = transport;
+                        var started = _clock.GetTimestamp();
+                        try
+                        {
+                            await ReadStreamAsync(transport).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            attemptState.StreamDuration = lastStreamDuration = _clock.GetElapsedTime(started);
+                        }
+                    }
+
+                    async Task ReadStreamAsync(OpenAIResponsesTransport transport)
+                    {
                         await foreach (var protocolEvent in CreateResponseStreamingEventsAsync(
                                 client,
                                 request,
@@ -505,6 +526,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         ProviderActivities = providerActivities,
                     };
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The run was stopped: .NET reports the read it ends as an aborted transport, which is not an outage.
+                    throw;
+                }
                 catch (Exception ex) when (!prunedAudio && provider.CodexSubscription is null &&
                     !attemptState.HasObservedDraftOrOutput && !cancellationToken.IsCancellationRequested &&
                     IsCombinedAudioLimit(ex) && TryPruneEarlierAudio(request, out var smallerRequest))
@@ -571,18 +597,22 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     attemptState,
                     attemptState.Transport ?? initialTransport,
                     transportRetries,
+                    longStreamRetries,
                     cancellationToken,
                     out var delay))
                 {
                     transportRetries++;
+                    var (retry, maxRetries) = IsLongHttpStream(attemptState)
+                        ? (++longStreamRetries, MaxLongStreamRetries)
+                        : (transportRetries, TransportRetryDelaySeconds.Length);
                     ClearLiveContinuation(request.SessionId);
                     if (LogManager.IsInitialized)
                     {
-                        Logger.Warn($"Responses transport retry provider={provider.ProviderKey} session={request.SessionId} run={request.RunId.Value} retry={transportRetries}/{TransportRetryDelaySeconds.Length} reason={GetRetryReason(ex)} delay={(long)delay.TotalMilliseconds}ms: {AgentErrorData.RedactText(ex.Message)}");
+                        Logger.Warn($"Responses transport retry provider={provider.ProviderKey} session={request.SessionId} run={request.RunId.Value} retry={retry}/{maxRetries} reason={GetRetryReason(ex)} streamed={(long)attemptState.StreamDuration.TotalMilliseconds}ms delay={(long)delay.TotalMilliseconds}ms: {AgentErrorData.RedactText(ex.Message)}");
                     }
 
                     await onSessionUpdate(
-                            CreateTransportRetrySessionUpdate(provider, request, attemptState, transportRetries, ex, delay),
+                            CreateTransportRetrySessionUpdate(provider, request, attemptState, retry, maxRetries, ex, delay),
                             cancellationToken)
                         .ConfigureAwait(false);
                     await DelayRetryAsync(delay, cancellationToken).ConfigureAwait(false);
@@ -593,8 +623,14 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     attemptState,
                     attempt,
                     retryBudget,
+                    longStreamRetries,
                     out var delay))
                 {
+                    if (IsLongHttpStream(attemptState))
+                    {
+                        longStreamRetries++;
+                    }
+
                     ClearLiveContinuation(request.SessionId);
                     if (initialTransport == OpenAIResponsesTransport.WebSocket)
                     {
@@ -645,7 +681,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 }
             }
         }
-        catch (OperationCanceledException ex) when (IsTransportAbortedOperationCanceled(ex))
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && IsTransportAbortedOperationCanceled(ex))
         {
             ClearLiveContinuation(request.SessionId);
             LogCodexDiagnostic(
@@ -654,7 +690,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 attempt: 1,
                 httpStatus: GetHttpStatusCode(ex),
                 errorType: ex.GetType().Name);
-            throw CreateTurnExecutionException(AttachRequestDiagnostics(TranslateCodexSubscriptionException(provider, ex), attemptsSent, lastTransport, lastRequestId));
+            throw CreateTurnExecutionException(AttachRequestDiagnostics(TranslateCodexSubscriptionException(provider, ex, lastStreamDuration), attemptsSent, lastTransport, lastRequestId));
         }
         catch (OperationCanceledException)
         {
@@ -673,7 +709,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 attempt: 1,
                 httpStatus: GetHttpStatusCode(ex),
                 errorType: ex.GetType().Name);
-            throw CreateTurnExecutionException(AttachRequestDiagnostics(TranslateCodexSubscriptionException(provider, ex), attemptsSent, lastTransport, lastRequestId));
+            throw CreateTurnExecutionException(AttachRequestDiagnostics(TranslateCodexSubscriptionException(provider, ex, lastStreamDuration), attemptsSent, lastTransport, lastRequestId));
         }
     }
 
@@ -985,7 +1021,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             authManager,
             request.SessionId,
             OpenAIProviderSdkFactory.CreateCodeAltaUserAgentApplicationId(),
-            provider.ResponsesWebSocketIdleTimeout ?? DefaultWebSocketIdleTimeout,
+            provider.ResponsesStreamIdleTimeout ?? DefaultStreamIdleTimeout,
             request.PromptCacheKey);
         return ValueTask.FromResult(session);
     }
@@ -1025,7 +1061,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             return;
         }
 
-        var timeout = provider.ResponsesWebSocketIdleTimeout ?? DefaultWebSocketIdleTimeout;
+        var timeout = provider.ResponsesStreamIdleTimeout ?? DefaultStreamIdleTimeout;
         entry.EndUseAndArmIdle(timeout, generation => ExpireIdleWebSocketSession(sessionId, entry, generation));
     }
 
@@ -3201,8 +3237,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
         if (status is System.Net.HttpStatusCode.RequestTimeout or >= System.Net.HttpStatusCode.InternalServerError ||
             ContainsRetryableCodexSubscriptionFailureSignal(text) ||
-            IsPrematureResponseEnded(exception) ||
-            IsWebSocketTransportTimeout(exception))
+            IsTransportFailure(exception))
         {
             return new AgentFailureInfo(AgentFailureKind.Unavailable, resetsAt, retryAfterSeconds);
         }
@@ -3389,7 +3424,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         return IsContextOverflowMessage(exception.Message);
     }
 
-    private static Exception TranslateCodexSubscriptionException(OpenAIProviderOptions provider, Exception exception)
+    private static Exception TranslateCodexSubscriptionException(OpenAIProviderOptions provider, Exception exception, TimeSpan streamDuration)
     {
         if (provider.CodexSubscription is null)
         {
@@ -3438,21 +3473,26 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 OpenAIResponsesProtocolErrorCode.UnsupportedTerminalResponseUpdate => new InvalidOperationException(
                     "ChatGPT/Codex response stream did not match the expected protocol; unsupported terminal response update was received.",
                     exception),
-                _ => new InvalidOperationException(
-                    "ChatGPT/Codex response stream ended prematurely before a terminal response was received. This is usually a transient network or service hiccup; retry the prompt if no answer was recorded.",
-                    exception),
+                _ => CreateStreamCutException(exception, streamDuration),
             };
         }
 
         if (IsPrematureResponseEnded(exception))
         {
-            return new InvalidOperationException(
-                "ChatGPT/Codex response stream ended prematurely before a terminal response was received. This is usually a transient network or service hiccup; retry the prompt if no answer was recorded.",
-                exception);
+            return CreateStreamCutException(exception, streamDuration);
         }
 
         return exception;
     }
+
+    private static InvalidOperationException CreateStreamCutException(Exception exception, TimeSpan streamDuration)
+        => new(
+            streamDuration >= LongStreamDuration
+                ? string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"ChatGPT/Codex response stream ended prematurely after {(int)streamDuration.TotalMinutes} minutes, before a terminal response was received. The service ends a response that runs for about 15 minutes: ask for a smaller step, or use a lower reasoning effort.")
+                : "ChatGPT/Codex response stream ended prematurely before a terminal response was received. This is usually a transient network or service hiccup; retry the prompt if no answer was recorded.",
+            exception);
 
     private static bool ShouldRefreshCodexSubscriptionCredential(
         OpenAIProviderOptions provider,
@@ -3470,12 +3510,14 @@ internal sealed class OpenAIResponsesTurnExecutor(
         CodexStreamAttemptState attemptState,
         int attempt,
         int retryBudget,
+        int longStreamRetries,
         out TimeSpan delay)
     {
         delay = TimeSpan.Zero;
         if (provider.CodexSubscription is null ||
             !attemptState.CanRetrySafely ||
             attempt >= retryBudget ||
+            IsLongHttpStream(attemptState) && longStreamRetries >= MaxLongStreamRetries ||
             exception is AgentTurnExecutionException ||
             exception is OperationCanceledException && !IsTransportAbortedOperationCanceled(exception))
         {
@@ -3495,17 +3537,23 @@ internal sealed class OpenAIResponsesTurnExecutor(
     // of a minute (a DNS gap, a Wi-Fi that reconnects) does not end the turn.
     private static ReadOnlySpan<int> TransportRetryDelaySeconds => [2, 4, 8, 16, 30, 30];
 
+    // A WebSocket keeps its own retries, which end in its fallback to HTTP.
+    private static bool IsLongHttpStream(CodexStreamAttemptState attemptState)
+        => attemptState.Transport is OpenAIResponsesTransport.Http && attemptState.StreamDuration >= LongStreamDuration;
+
     // A connection to the endpoint that could not be made (a name that does not resolve, a connection refused or reset,
-    // a TLS failure), a gateway in front of it that could not reach it (IsGatewayFailure) or a stream that ended before
-    // its terminal response, over HTTP, on either provider: asked again while nothing of the attempt was committed,
-    // after the waits of TransportRetryDelaySeconds or the Retry-After of the answer. Any other answer of the endpoint
-    // (an HTTP status, an error event: authentication, an invalid request, a quota) is not a connection failure.
+    // a TLS failure), a gateway in front of it that could not reach it (IsGatewayFailure) or a stream that ended or
+    // fell silent before its terminal response, over HTTP, on either provider: asked again while nothing of the
+    // attempt was committed, after the waits of TransportRetryDelaySeconds or the Retry-After of the answer. Any other
+    // answer of the endpoint (an HTTP status, an error event: authentication, an invalid request, a quota) is not a
+    // connection failure.
     // A WebSocket keeps its own retries and its fallback to HTTP.
     private static bool ShouldRetryTransportFailure(
         Exception exception,
         CodexStreamAttemptState attemptState,
         OpenAIResponsesTransport transport,
         int transportRetries,
+        int longStreamRetries,
         CancellationToken cancellationToken,
         out TimeSpan delay)
     {
@@ -3513,6 +3561,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         if (transport != OpenAIResponsesTransport.Http ||
             !attemptState.CanRetrySafely ||
             transportRetries >= TransportRetryDelaySeconds.Length ||
+            IsLongHttpStream(attemptState) && longStreamRetries >= MaxLongStreamRetries ||
             cancellationToken.IsCancellationRequested ||
             exception is AgentTurnExecutionException ||
             exception is OperationCanceledException && !IsTransportAbortedOperationCanceled(exception) ||
@@ -3527,7 +3576,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
     }
 
     internal static bool IsTransportFailure(Exception exception)
-        => TryGetConnectionFailureReason(exception, out _) || IsPrematureResponseEnded(exception) || IsGatewayFailure(exception);
+        => TryGetConnectionFailureReason(exception, out _) || IsPrematureResponseEnded(exception) || IsTransportTimeout(exception) || IsGatewayFailure(exception);
 
     // The statuses Cloudflare, in front of api.openai.com, answers when it cannot reach OpenAI: 520 (unknown error),
     // 521 (down), 522 (connection timed out), 523 (unreachable), 524 (timeout). Transient, like a 502 or a 503, but
@@ -3576,6 +3625,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         AgentTurnRequest request,
         CodexStreamAttemptState attemptState,
         int transportRetry,
+        int maxRetries,
         Exception exception,
         TimeSpan delay)
     {
@@ -3584,20 +3634,24 @@ internal sealed class OpenAIResponsesTurnExecutor(
             ? "The connection to the provider failed"
             : IsGatewayFailure(exception)
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"The gateway of the provider failed (HTTP {(int)GetHttpStatusCode(exception)!.Value})")
-                : "The response of the provider was cut off";
+                : IsTransportTimeout(exception)
+                    ? "The provider stopped sending its response"
+                    : attemptState.StreamDuration >= LongStreamDuration
+                        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"The response of the provider was cut off after {(int)attemptState.StreamDuration.TotalMinutes} minutes")
+                        : "The response of the provider was cut off";
         var target = provider.CodexSubscription is not null ? "ChatGPT/Codex" : "the provider";
         return new AgentTurnSessionUpdate
         {
             Kind = AgentSessionUpdateKind.Reconnecting,
             Message = string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
-                $"{reason}: reconnecting to {target} in {seconds} s... {transportRetry}/{TransportRetryDelaySeconds.Length}"),
+                $"{reason}: reconnecting to {target} in {seconds} s... {transportRetry}/{maxRetries}"),
             Details = CreateCodexReconnectDetails(
                 provider.CodexSubscription is not null ? "codex" : provider.ProviderKey,
                 request,
                 attemptState,
                 transportRetry,
-                TransportRetryDelaySeconds.Length + 1,
+                maxRetries + 1,
                 exception,
                 OpenAIResponsesTransport.Http),
         };
@@ -3968,7 +4022,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             return true;
         }
 
-        if (IsWebSocketTransportTimeout(exception))
+        if (IsTransportTimeout(exception))
         {
             return true;
         }
@@ -4069,7 +4123,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             or "chatpass_v2_invalid_authorization_context";
     }
 
-    private static bool IsWebSocketTransportTimeout(Exception exception)
+    private static bool IsTransportTimeout(Exception exception)
         => TryGetOpenAIResponsesTransportError(exception, out _);
 
     private static bool TryGetOpenAIResponsesProtocolError(
@@ -4680,8 +4734,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
         public bool ObservedToolCallItem { get; set; }
 
-        public bool DispatchedToolSideEffect { get; set; }
-
         public bool CommittedFinalContent { get; set; }
 
         // The request continued a response the provider kept (previous_response_id) and sent only the new input.
@@ -4690,19 +4742,19 @@ internal sealed class OpenAIResponsesTurnExecutor(
         // The transport of the stream the attempt opened last; null before it opens one.
         public OpenAIResponsesTransport? Transport { get; set; }
 
+        // How long that stream lasted, once it ended.
+        public TimeSpan StreamDuration { get; set; }
+
         public bool HasEmittedVisibleDelta => EmittedAssistantDelta || EmittedReasoningDelta;
 
         public bool HasObservedDraftOrOutput =>
             HasEmittedVisibleDelta ||
             ObservedOutputItemDone ||
             ObservedToolCallItem ||
-            DispatchedToolSideEffect ||
             CommittedFinalContent;
 
-        public bool CanRetrySafely =>
-            !CommittedFinalContent &&
-            !DispatchedToolSideEffect &&
-            !ObservedToolCallItem;
+        // The session runs the tools of a response after its turn returned: a call that was only streamed did nothing yet.
+        public bool CanRetrySafely => !CommittedFinalContent;
 
         public void ResetAfterTransportFallback()
         {
@@ -4710,7 +4762,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
             EmittedReasoningDelta = false;
             ObservedOutputItemDone = false;
             ObservedToolCallItem = false;
-            DispatchedToolSideEffect = false;
             CommittedFinalContent = false;
             SentContinuation = false;
         }
