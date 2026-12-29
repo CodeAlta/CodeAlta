@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { ModelReferenceContext, sharedModelReferenceCatalogCache } from "./modelReference/modelReferenceCatalog";
-import { promptPickerOpenEvent } from "./promptPicker";
+import { normalizePromptTriggerDelay, promptPickerOpenEvent, PromptTriggerDelayContext, type OpenCommandSearch } from "./promptPicker";
 import { ComposerStatus } from "./ComposerStatus";
 import { settingsNavigation, type SettingsTarget } from "./settingsNavigation";
 import { createSettingsHelp, SettingsHelpContext } from "./settingsHelp";
@@ -164,7 +164,7 @@ import { UserInputPanel } from "./UserInputPanel";
 import { LiveSessionPanel } from "./LiveSessionPanel";
 import { createTimelineScrollMemory, useExplicitNewestHistory, useTimelinePosition, timelineNotice, type TimelineNotice, type MessageNavigation } from "./timelineScroll";
 import { workspaceEditingSelector, type ShortcutAction } from "./shortcuts";
-import { typeKeyIntoPrompt } from "./promptTyping";
+import { typeIntoPrompt, typeKeyIntoPrompt, typingPrompt } from "./promptTyping";
 import { createDraftIndicators, createLocalDrafts, draftSendFacts, draftStorageKey, givePromptBack, persistDraft, restoreDraft, transferPromptDraft,
   createPromptAutoSend, createSessionComposerOwner, type PromptAutoSend, type PromptBackComposer } from "./promptDraft";
 import type { UnsentPrompt } from "./timeline";
@@ -2926,6 +2926,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             if (notice.sessionId) setSessionWidths(current => withSessionWidth(current, notice.sessionId!, notice.sessionWidth));
             else if (validSessionWidth(notice.sessionWidth)) setSessionWidthValue(notice.sessionWidth);
           }
+          // The prompt popup trigger delay changed, in this window, another window, or via `alta settings set`.
+          else if (notice.kind === "prompt-popup-delay" && typeof notice.promptPopupDelay === "number") {
+            promptPopupDelayRevision.current++;
+            const delay = normalizePromptTriggerDelay(notice.promptPopupDelay);
+            setShellPreferences(current => current && { ...current, promptPopupDelay: delay });
+          }
           // Files or folders dropped from the file manager, which the host took (Linux, Windows): they go to the prompt under the point.
           else if (notice.kind === "files-dropped") {
             const drop = readHostDrop(notice.drop);
@@ -2968,6 +2974,18 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setShellPreferences(current => current && { ...current, turnAlerts });
     void desktopShell.setTurnAlerts({ turnAlerts }, { timeoutMilliseconds: 8_000 })
       .then(value => { if (value.status === "ok") setShellPreferences(value); }, () => { /* The setting shows what was asked. */ });
+  }
+  const promptPopupDelayRevision = useRef(0);
+  const promptPopupDelay = normalizePromptTriggerDelay(shellPreferences?.promptPopupDelay);
+  function setPromptPopupDelay(milliseconds: number) {
+    const normalized = normalizePromptTriggerDelay(milliseconds);
+    const revision = ++promptPopupDelayRevision.current;
+    setShellPreferences(current => current && { ...current, promptPopupDelay: normalized });
+    void desktopShell.setPromptPopupDelay({ milliseconds: normalized }, { timeoutMilliseconds: 8_000 })
+      .then(value => {
+        if (revision === promptPopupDelayRevision.current && value.status === "ok" && typeof value.promptPopupDelay === "number")
+          setShellPreferences(current => current && { ...current, promptPopupDelay: normalizePromptTriggerDelay(value.promptPopupDelay) });
+      }, () => { /* The setting shows what was asked. */ });
   }
   function setKeepAwake(keepAwake: boolean) {
     setShellPreferences(current => current && { ...current, keepAwake });
@@ -3054,7 +3072,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       projectId: project.id, projectPath: project.path, query, sessionId: null }, { signal, timeoutMilliseconds: 8000 }) } : null;
   }
   // "/" in an empty prompt looks for a command or a skill.
-  function openCommandSearch() { openSearch({ text: "/" }); }
+  function openCommandSearch(initialText = "/", options?: Readonly<{ restoreOnEscape?: string }>): boolean {
+    return openSearch({ text: initialText, fromPrompt: true, restoreOnEscape: options?.restoreOnEscape });
+  }
   function openFilePicker() {
     if (dialog || searchOpen || !editedProject() || currentView.current !== "workspace"
       || modalDialogOpen()) return;
@@ -4496,17 +4516,24 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   });
 
   // Opens the search of the window: on everything, on a category, or on the sessions of one project.
-  function openSearch(start: SearchStart = {}) {
-    if (searchOpen || dialog || modalDialogOpen()) return;
+  function openSearch(start: SearchStart = {}): boolean {
+    if (searchOpen || dialog || modalDialogOpen()) return false;
     focusRestoration.cancel();
     searchOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSearchStart(start);
+    return true;
   }
 
   function dismissSearch() {
+    const restore = searchStart?.restoreOnEscape;
     const origin = searchOrigin.current;
     const originView = currentView.current;
     setSearchStart(null);
+    if (restore) {
+      focusRestoration.cancel();
+      searchPending.current = { kind: "prompt-text", text: restore };
+      return;
+    }
     focusRestoration.schedule(origin, () => currentView.current === originView,
       () => !!modalDialogOpen());
   }
@@ -4789,6 +4816,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "file": openEditor(choice.project, { path: choice.path, line: null, column: null, explorer: null }); break;
       case "canvas": { const item = canvasCatalog.find(value => value.pluginKey === choice.pluginKey && value.id === choice.id); if (item) openCanvasHere(item); break; }
       case "skill": insertSkill(choice.name, choice.args); break;
+      case "prompt-text": {
+        const prompt = searchOrigin.current?.closest<HTMLElement>(".prompt-editor") ?? typingPrompt(document);
+        if (prompt) typeIntoPrompt(prompt, choice.text);
+        break;
+      }
       case "content": void openContent(choice.hit); break;
       case "claude-code": showClaudeCodeConversation(choice.conversation, choice.providerId); break;
     }
@@ -5347,7 +5379,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     function typedKey(event: globalThis.KeyboardEvent) {
       if (commandChord.current || currentView.current !== "workspace" || settingsVisible.current || dialog || searchOpen
         || document.querySelector(".project-editor[data-active='true'], .terminal-panel[data-active='true']")) return;
-      typeKeyIntoPrompt(event, document, openCommandSearch);
+      typeKeyIntoPrompt(event, document, openCommandSearch, promptPopupDelay);
     }
     window.addEventListener("keydown", commandKey, true);
     window.addEventListener("keydown", escapeKey);
@@ -7597,7 +7629,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
       owner => owner.composer.mutations.abort());
   });
-  return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ScenesHubContext.Provider value={owned ? scenesHub : null}><ScenePickerOpenerContext.Provider value={owned ? openScenePicker : null}><ShellAppearance appearance={shellAppearance} preview={appearancePreview} baseline={secondary ? null : appearance} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><PromptTriggerDelayContext.Provider value={promptPopupDelay}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ScenesHubContext.Provider value={owned ? scenesHub : null}><ScenePickerOpenerContext.Provider value={owned ? openScenePicker : null}><ShellAppearance appearance={shellAppearance} preview={appearancePreview} baseline={secondary ? null : appearance} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} closeTab={closeRecentDockTab} />
@@ -8439,6 +8471,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           ? { on: shellPreferences.deepLinks, blockedByPolicy: shellPreferences.deepLinksBlockedByPolicy === true, policyServer: shellPreferences.deepLinksPolicyServer ?? null, set: setDeepLinks }
           : null}
         turnAlerts={owned && typeof shellPreferences?.turnAlerts === "string" ? { mode: turnAlertMode(shellPreferences.turnAlerts), platform: shellPreferences.platform, set: setTurnAlerts } : null}
+        promptPopupDelay={owned && typeof shellPreferences?.promptPopupDelay === "number" ? { milliseconds: normalizePromptTriggerDelay(shellPreferences.promptPopupDelay), set: setPromptPopupDelay } : null}
         externalEditor={owned ? { api: externalEditorSettings, onChanged: externalOpener.accept } : null}
         terminalShell={owned && terminalShellSetting && terminalSystem?.profiles.length ? { entry: terminalShellSetting, source: settingValues, revision: settingsRevision } : null}
         instance={owned && instanceSetting ? { entry: instanceSetting, source: settingValues, revision: settingsRevision } : null} />
@@ -8744,6 +8777,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onOfferMeaning={owned && meaningNow?.offer ? () => { dismissSearch(); setMeaningDialog(true); } : undefined}
       claudeCode={searchedClaudeCode} onClaudeCode={(conversation, providerId) => chooseSearch({ kind: "claude-code", conversation, providerId })}
       settings={secondary ? undefined : searchableSettingEntries} settingsPluginPages={secondary ? undefined : searchablePluginPages} onSetting={(page, setting) => { dismissSearch(); settingsNavigation.open({ page, setting }); }}
+      onKeepInPrompt={value => chooseSearch({ kind: "prompt-text", text: value })}
       onClose={dismissSearch} />}
     {newArtifactRequest && owned && status?.hostEpoch && artifactTypes && <NewArtifactDialog
       epoch={status.hostEpoch}
@@ -8812,7 +8846,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onCreateWithCodeAlta={!secondary && snapshot && (scenePicker.context.projectId === null || snapshot.projects.some(p => p.id === scenePicker.context.projectId && !p.archived)) ? prompt => {
         setScenePicker(null); closeSettings(); openSeededDraft(scenePicker.context.projectId, prompt);
       } : undefined} />}
-  </div></ScenePickerOpenerContext.Provider></ScenesHubContext.Provider></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></SnippetsContext.Provider></ShellLanguageContext.Provider>;
+  </div></ScenePickerOpenerContext.Provider></ScenesHubContext.Provider></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></SnippetsContext.Provider></PromptTriggerDelayContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // The archived sessions of a catalog, as a text that tells two sets of them apart.
@@ -9185,7 +9219,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   /** Opens the window of the attachments of the session; absent where they cannot be read. */
   onOpenAttachments?: () => void;
   onOpenHelp: () => void;
-  onOpenCommands: () => void;
+  onOpenCommands: OpenCommandSearch;
   onOpenCatalog: (page: "models" | "prompts" | "providers") => void;
   onOpenDocumentation?: (page: string, anchor: string | null) => void;
   readReminders: (request: ReminderListRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ReminderListResponse>;

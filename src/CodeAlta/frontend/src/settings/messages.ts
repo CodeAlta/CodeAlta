@@ -42,4 +42,12 @@ export const settingsSearchMessages = {
   "Undo": ["Deshacer", "Annuler", "Rückgängig", "元に戻す", "撤销"],
   "The change could not be undone.": ["No se pudo deshacer el cambio.", "La modification n’a pas pu être annulée.", "Die Änderung konnte nicht rückgängig gemacht werden.",
     "変更を元に戻せませんでした。", "无法撤销此更改。"],
+  "Popup trigger delay (ms)": ["Retraso de activación emergente (ms)", "Délai d’ouverture du menu contextuel (ms)", "Verzögerung für Popup-Auslöser (ms)",
+    "ポップアップ表示の遅延 (ms)", "弹窗触发延迟 (ms)"],
+  "Milliseconds to wait after typing /, # or @ before opening its popup (0–2000). Set to 0 to open right away.": [
+    "Milisegundos de espera tras escribir /, # o @ antes de abrir su ventana emergente (0–2000). Establece 0 para abrirla de inmediato.",
+    "Millisecondes d’attente après avoir saisi /, # ou @ avant d’ouvrir sa fenêtre contextuelle (0–2000). Réglez sur 0 pour ouvrir immédiatement.",
+    "Millisekunden Wartezeit nach der Eingabe von /, # oder @, bevor das Popup geöffnet wird (0–2000). 0 öffnet es sofort.",
+    "/、#、@ を入力してからポップアップを開くまでの待機時間（ミリ秒、0〜2000）。0 にするとすぐに開きます。",
+    "输入 /、# 或 @ 后等待多少毫秒再打开弹窗（0–2000）。设为 0 则立即打开。"],
 } as const;

@@ -645,6 +645,58 @@ public sealed class DesktopSettingsTests
         }
     }
 
+    [TestMethod]
+    public async Task PromptPopupDelay_PersistsValidatesAndBroadcasts()
+    {
+        using var fixture = Fixture.Create();
+        Assert.AreEqual(0, DesktopPreferences.Default.PromptPopupDelay);
+        Assert.AreEqual(0, DesktopPreferences.Load(fixture.Root).PromptPopupDelay);
+        Assert.IsTrue((DesktopPreferences.Default with { PromptPopupDelay = 250 }).Save(fixture.Root));
+        Assert.AreEqual(250, DesktopPreferences.Load(fixture.Root).PromptPopupDelay);
+        // Out-of-range or malformed values in preferences.json fall back safely to 0.
+        File.WriteAllText(Path.Combine(fixture.Root, "preferences.json"), "{\"onClose\":\"ask\",\"promptPopupDelay\":-5}");
+        Assert.AreEqual(0, DesktopPreferences.Load(fixture.Root).PromptPopupDelay);
+        File.WriteAllText(Path.Combine(fixture.Root, "preferences.json"), "{\"onClose\":\"ask\",\"promptPopupDelay\":5000}");
+        Assert.AreEqual(0, DesktopPreferences.Load(fixture.Root).PromptPopupDelay);
+        File.WriteAllText(Path.Combine(fixture.Root, "preferences.json"), "{\"onClose\":\"ask\",\"promptPopupDelay\":\"fast\"}");
+        Assert.AreEqual(0, DesktopPreferences.Load(fixture.Root).PromptPopupDelay);
+        // Resetting back to default omits the key on disk.
+        Assert.IsTrue(DesktopPreferences.Default.Save(fixture.Root));
+        Assert.IsFalse(File.ReadAllText(Path.Combine(fixture.Root, "preferences.json")).Contains("promptPopupDelay", StringComparison.Ordinal));
+
+        var shell = new DesktopShell(fixture.Root);
+        var events = new List<DesktopShellEvent>();
+        using var watcher = shell.Watch("main", events.Add);
+        var rpc = new DesktopShellService(shell);
+        Assert.AreEqual(0, rpc.Preferences(new()).PromptPopupDelay);
+        Assert.AreEqual(350, rpc.SetPromptPopupDelay(new(350)).PromptPopupDelay);
+        Assert.AreEqual(350, DesktopPreferences.Load(fixture.Root).PromptPopupDelay);
+        Assert.AreEqual(1, events.Count);
+        Assert.AreEqual(("prompt-popup-delay", 350), (events[0].Kind, events[0].PromptPopupDelay));
+        // Out-of-range RPC values leave the current value unchanged.
+        Assert.AreEqual(350, rpc.SetPromptPopupDelay(new(-1)).PromptPopupDelay);
+        Assert.AreEqual(350, rpc.SetPromptPopupDelay(new(2500)).PromptPopupDelay);
+
+        var options = new CatalogOptions { GlobalRoot = fixture.Root };
+        var bindings = DesktopSettingBindings.Create(new DesktopSettingSources { Config = new CodeAltaConfigStore(options), Shell = shell });
+        var settings = new DesktopSettings(DesktopSettingsCatalog.Load(), bindings);
+        var read = await settings.GetAsync("general.prompt_popup_delay", null, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, 350, "user"), (read.Status, read.Value!.Value.GetInt32(), read.Source));
+
+        var tooLow = await settings.SetAsync("general.prompt_popup_delay", Value("-1"), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Invalid, tooLow.Status);
+        var tooHigh = await settings.SetAsync("general.prompt_popup_delay", Value("2001"), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Invalid, tooHigh.Status);
+
+        var updated = await settings.SetAsync("general.prompt_popup_delay", Value("150"), null, Agent, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, 150, 350), (updated.Status, updated.Value!.Value.GetInt32(), updated.Previous!.Value.GetInt32()));
+        Assert.AreEqual(150, shell.PromptPopupDelay);
+
+        var reset = await settings.SetAsync("general.prompt_popup_delay", null, null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, 0), (reset.Status, reset.Value!.Value.GetInt32()));
+        Assert.AreEqual("default", (await settings.GetAsync("general.prompt_popup_delay", null, CancellationToken.None)).Source);
+    }
+
     private static JsonElement Value(string json)
     {
         using var document = JsonDocument.Parse(json);

@@ -35,8 +35,9 @@ const scenarios = [
   { name: "a prompt that starts with ! runs a shell command whose output goes with the next prompt", mac: false, permission: false, outside: false, removed: false, options: false, shell: true },
   { name: "text typed and sent in the same moment is the text the prompt sends or queues", mac: false, permission: false, outside: false, removed: false, options: false, burst: true },
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
+  { name: "Monaco prompt handles fast / rollover, position-0 /+space, #+space and configurable trigger delay", mac: false, permission: false, outside: false, removed: false, options: false, popups: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -127,12 +128,93 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       ${removed ? "window.fixtureRemoved={replacement:'fixture-provider',switched:[]};" : ""}
       ${options ? "window.fixtureModelOptions={context:'300k',fast:'false',calls:[]};window.fixtureSessionOptions={options:{subSessions:true},calls:[]};" : ""}
       ${shell ? "window.fixtureReferences=true;" : ""}
+      ${popups ? "window.fixtureReferences=true;window.fixturePopups=true;" : ""}
       ${gone ? "window.fixtureGone={listed:false,reads:0,gate:null};" : ""}` });
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
     await command("Emulation.setDeviceMetricsOverride", { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false });
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait(`!!document.querySelector('#session-prompt') && ${idle}`), true, exceptions.join("\n"));
 
+    if (popups) {
+      const dialog = "document.querySelector('dialog[open].reference-palette')";
+      const searchDialog = "document.querySelector('dialog[open].global-search')";
+      const down = (k: string, code: string, virtual: number, text?: string, modifiers = 0) =>
+        command("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: virtual, modifiers, ...text ? { text } : {} });
+      const up = (k: string, code: string, virtual: number, modifiers = 0) =>
+        command("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: virtual, modifiers });
+      const press = async (k: string, code: string, virtual: number, text?: string, modifiers = 0) => {
+        await down(k, code, virtual, text, modifiers); await up(k, code, virtual, modifiers);
+      };
+      const resetPrompt = async (initial = "") => {
+        await evaluate(`(() => { const m = fixture.promptModel(); m.setValue(${JSON.stringify(initial)}); document.querySelector('#session-prompt').focus(); })()`);
+        assert.equal(await wait(`!!document.activeElement?.closest('#session-prompt') && promptText()===${JSON.stringify(initial)}`), true);
+      };
+
+      // 1. Exact #735 repro in production Monaco: fast rollover typing "What is 1 / 2?" never traps input in the skill picker.
+      await resetPrompt();
+      await command("Input.insertText", { text: "What is 1 " });
+      assert.equal(await wait("promptText()==='What is 1 '"), true);
+      await down("/", "Slash", 191, "/");
+      await down(" ", "Space", 32, " ");
+      await up("/", "Slash", 191);
+      await up(" ", "Space", 32);
+      await command("Input.insertText", { text: "2?" });
+      await new Promise(resolve => setTimeout(resolve, 250)); // not a limit
+      assert.equal(await evaluate(`!${dialog} && !${searchDialog} && promptText()==='What is 1 / 2?'`), true, "Monaco rollover 'What is 1 / 2?' keeps popup closed");
+
+      // 2. Position-0 `/` in empty prompt opens GlobalSearch, and pressing Space immediately dismisses it and writes `/ ` to Monaco.
+      await resetPrompt();
+      await press("/", "Slash", 191, "/");
+      assert.equal(await wait(`!!${searchDialog} && document.querySelector('#search-input')?.value === '/'`), true, "empty-prompt / opens GlobalSearch");
+      await press(" ", "Space", 32, " ");
+      assert.equal(await wait(`!${searchDialog} && promptText()==='/ '`), true, "Space in empty-prompt GlobalSearch writes '/ ' into Monaco");
+      await command("Input.insertText", { text: "2?" });
+      assert.equal(await wait("promptText()==='/ 2?'"), true, "typing continues in Monaco after '/ '");
+
+      // 3. Position-0 `/` followed by `/` dismisses GlobalSearch and writes `//` into Monaco.
+      await resetPrompt();
+      await press("/", "Slash", 191, "/");
+      assert.equal(await wait(`!!${searchDialog}`), true);
+      await press("/", "Slash", 191, "/");
+      assert.equal(await wait(`!${searchDialog} && promptText()==='//'`), true, "second / writes '//' into Monaco");
+
+      // 4. `#` + Space in Monaco (both at start and before existing text) closes ReferencePicker without deleting text.
+      await resetPrompt();
+      await press("#", "Digit3", 51, "#", 8);
+      assert.equal(await wait(`!!${dialog}`), true, "# opens ReferencePicker in Monaco");
+      await press(" ", "Space", 32, " ");
+      assert.equal(await wait(`!${dialog} && promptText()==='# '`), true, "Space after # closes ReferencePicker");
+      await command("Input.insertText", { text: "Heading" });
+      assert.equal(await wait("promptText()==='# Heading'"), true);
+
+      // 5. Configurable trigger delay (250 ms) in production Monaco.
+      await evaluate("window.setTriggerDelay(250)");
+      await resetPrompt();
+      await press("/", "Slash", 191, "/");
+      assert.equal(await evaluate(`!${searchDialog} && !${dialog}`), true, "delay suppresses immediate GlobalSearch at position 0");
+      await press(" ", "Space", 32, " ");
+      await command("Input.insertText", { text: "foo" });
+      await new Promise(resolve => setTimeout(resolve, 350)); // not a limit
+      assert.equal(await evaluate(`!${searchDialog} && !${dialog} && promptText()==='/ foo'`), true, "Space cancels delayed empty-prompt command search");
+
+      // Delayed empty-prompt `/set` opens GlobalSearch after the delay and Escape restores `/set` into Monaco.
+      await resetPrompt();
+      await press("/", "Slash", 191, "/");
+      await command("Input.insertText", { text: "set" });
+      assert.equal(await wait(`!!${searchDialog} && document.querySelector('#search-input')?.value === '/set'`), true, "delayed /set opens GlobalSearch");
+      await press("Escape", "Escape", 27);
+      assert.equal(await wait(`!${searchDialog} && promptText()==='/set'`), true, "Escape restores delayed '/set' to Monaco");
+
+      // Select-all existing text and type `/` with non-zero delay still opens SkillPromptPicker (not suppressed).
+      await key("a", "KeyA", 65, true);
+      await press("/", "Slash", 191, "/");
+      assert.equal(await wait(`!!${dialog}`), true, "select-all + / opens SkillPromptPicker under delay");
+      await press("Escape", "Escape", 27);
+      assert.equal(await wait(`!${dialog}`), true);
+
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (quote) {
       // Even an empty Windows model uses CRLF. A quote one unit too long must not touch the model or undo stack.
       assert.equal(await evaluate("fixture.promptModel().getEOL()"), "\r\n");

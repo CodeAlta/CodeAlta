@@ -230,6 +230,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(DesktopShellReconnectRemoteControlRequest))]
 [JsonSerializable(typeof(DesktopShellKeepAwakeRequest))]
 [JsonSerializable(typeof(DesktopShellTurnAlertsRequest))]
+[JsonSerializable(typeof(DesktopShellPromptPopupDelayRequest))]
 [JsonSerializable(typeof(DesktopShellZoomRequest))]
 [JsonSerializable(typeof(DesktopShellHideResponse))]
 [JsonSerializable(typeof(DesktopShellExitRequest))]

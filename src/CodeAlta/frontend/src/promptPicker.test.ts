@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { activeIssueReference } from "./issueReferences";
 import { activeProjectReference } from "./projectReferences";
-import { dismissPromptTrigger, isPromptPickerReopenKey, promptTriggerDismissalHolds, typedTrigger, typesPromptTrigger } from "./promptPicker";
+import { activeLeadingCommandSlash, clampPromptTriggerDelayInput, defaultPromptTriggerDelay, dismissPromptTrigger, isPromptPickerReopenKey, maximumPromptTriggerDelay, minimumPromptTriggerDelay, normalizePromptTriggerDelay, parsePromptTriggerDelay, promptTriggerDismissalHolds, shouldDismissCommandSearchToPrompt, typedTrigger, typesPromptTrigger } from "./promptPicker";
 import { activeSkillReference } from "./skillMentions";
 
 // What the picker hook does on each key: open for a token at the caret unless that token was dismissed.
@@ -70,4 +70,55 @@ test("a key types the trigger of a picker, with AltGr too", () => {
   assert.equal(typesPromptTrigger({ ...key, metaKey: true }, "@"), false, "so is the Command key");
   assert.equal(typesPromptTrigger({ ...key, key: "#" }, "@"), false, "another character");
   assert.equal(typesPromptTrigger(key, undefined), false, "a picker that opens at any token");
+});
+
+test("prompt popup trigger delay normalizes, parses and clamps within bounds", () => {
+  assert.equal(minimumPromptTriggerDelay, 0);
+  assert.equal(defaultPromptTriggerDelay, 0);
+  assert.equal(maximumPromptTriggerDelay, 2000);
+  assert.equal(normalizePromptTriggerDelay(0), 0);
+  assert.equal(normalizePromptTriggerDelay(250), 250);
+  assert.equal(normalizePromptTriggerDelay(250.9), 250);
+  assert.equal(normalizePromptTriggerDelay(-50), 0);
+  assert.equal(normalizePromptTriggerDelay(9999), 2000);
+  assert.equal(normalizePromptTriggerDelay(Number.NaN), 0);
+  assert.equal(normalizePromptTriggerDelay(undefined), 0);
+  assert.equal(normalizePromptTriggerDelay("250"), 0);
+
+  assert.equal(parsePromptTriggerDelay("0"), 0);
+  assert.equal(parsePromptTriggerDelay(" 300 "), 300);
+  assert.equal(parsePromptTriggerDelay("2000"), 2000);
+  assert.equal(parsePromptTriggerDelay("-1"), null);
+  assert.equal(parsePromptTriggerDelay("2001"), null);
+  assert.equal(parsePromptTriggerDelay("12.5"), null);
+  assert.equal(parsePromptTriggerDelay(""), null);
+  assert.equal(parsePromptTriggerDelay("abc"), null);
+
+  assert.equal(clampPromptTriggerDelayInput("0"), 0);
+  assert.equal(clampPromptTriggerDelayInput("250"), 250);
+  assert.equal(clampPromptTriggerDelayInput("5000"), 2000);
+  assert.equal(clampPromptTriggerDelayInput(""), null);
+  assert.equal(clampPromptTriggerDelayInput("-10"), null);
+});
+
+test("empty-prompt command search dismisses back to the prompt on space or second slash right after /", () => {
+  assert.equal(shouldDismissCommandSearchToPrompt(true, "/", "/ "), true);
+  assert.equal(shouldDismissCommandSearchToPrompt(true, "/", "//"), true);
+  assert.equal(shouldDismissCommandSearchToPrompt(true, "/", "/\t"), true);
+  // Not when opened from Ctrl+P rather than the empty prompt.
+  assert.equal(shouldDismissCommandSearchToPrompt(false, "/", "/ "), false);
+  // Not when typing a skill name or arguments after a skill name.
+  assert.equal(shouldDismissCommandSearchToPrompt(true, "/", "/t"), false);
+  assert.equal(shouldDismissCommandSearchToPrompt(true, "/tdd", "/tdd "), false);
+});
+
+test("delayed leading slash applies only to an active single /token at the end of the prompt", () => {
+  assert.equal(activeLeadingCommandSlash("/", 1), true);
+  assert.equal(activeLeadingCommandSlash("/set", 4), true);
+  assert.equal(activeLeadingCommandSlash("/ ", 2), false);
+  assert.equal(activeLeadingCommandSlash("//", 2), false);
+  assert.equal(activeLeadingCommandSlash("/usr/", 5), false);
+  assert.equal(activeLeadingCommandSlash("/set", 2), false);
+  assert.equal(activeLeadingCommandSlash("", 0), false);
+  assert.equal(activeLeadingCommandSlash("ask /", 5), false);
 });

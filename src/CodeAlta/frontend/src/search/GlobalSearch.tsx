@@ -15,6 +15,7 @@ import { ProviderIcon } from "../ProviderIcon";
 import { sessionTime } from "../sessionTime";
 import { plainTitle } from "../sessionTitle";
 import { useShellLanguage } from "../shellLanguage";
+import { shouldDismissCommandSearchToPrompt } from "../promptPicker";
 import { contentGroupOf, contentGroups, contentIcon, datedGroups, contentKinds, contentKindsFor, contentResults, markedParts, titleWords, type ContentGroup, type ContentResult } from "./contentResults";
 import { conversationOrderKey, conversationOrders, persistConversationOrder, restoreConversationOrder, type ConversationOrder } from "./conversationOrder";
 import { categoryCounts, categoryLimit, flatResults, matchRanges, nextCategory, readQuery, searchArchivedSessions, searchCategories, searchProjects, searchSessions, shownGroups, suggestedCommands, searchClaudeCodeConversations,
@@ -42,13 +43,20 @@ const noSkills: readonly SkillChoice[] = [];
 const slashCategories: readonly SearchCategory[] = ["all", "commands", "skills"];
 
 /** Where the search starts: its category, what is typed in it, and the project whose sessions it keeps to (null for the chats). */
-export type SearchStart = Readonly<{ category?: SearchCategory; text?: string; projectId?: string | null }>;
+export type SearchStart = Readonly<{ category?: SearchCategory; text?: string; projectId?: string | null;
+  /** True when opened by typing `/` at an empty prompt: pressing Space or `/` right after `/` closes search and writes the text to the prompt. */
+  fromPrompt?: boolean;
+  /** Text typed in the prompt before delayed command search opened; restored if the user dismisses with Escape. */
+  restoreOnEscape?: string;
+}>;
 
 /** What was chosen in the search, for the window to open once the search has closed. */
 export type SearchChoice = Readonly<{ kind: "command"; id: CommandId } | { kind: "plugin"; id: string } | { kind: "project"; id: string }
   | { kind: "canvas"; pluginKey: string; id: string }
   /** A skill the session in front is asked to use, with what was typed after its name. */
   | { kind: "skill"; name: string; args: string }
+  /** Literal text written back into the prompt when `/` at position 0 is followed by space or `/`. */
+  | { kind: "prompt-text"; text: string }
   /** What the index of the host found: a message, a section of the guide, a tool. */
   | { kind: "content"; hit: LocalSearchHit }
   | { kind: "session"; projectId: string | null; id: string } | { kind: "file"; project: Pick<WorkspaceProject, "id" | "path">; path: string }
@@ -76,7 +84,7 @@ function Marked({ text, words }: { text: string; words: readonly string[] }) {
  * use a skill. Tab changes the category; a text that starts with "/" looks for a command or a skill, and what follows
  * the name of a skill goes with it. It is a movable, resizable window like the others; its place and size are remembered.
  */
-export function GlobalSearch({ snapshot, favorites, start, files, note, available, unavailableReason, onCommand, pluginCommands = [], onPluginCommand, canvases = [], canvasAvailable, onCanvas, onProject, onSession, onFile, onClose,
+export function GlobalSearch({ snapshot, favorites, start, files, note, available, unavailableReason, onCommand, pluginCommands = [], onPluginCommand, canvases = [], canvasAvailable, onCanvas, onProject, onSession, onFile, onClose, onKeepInPrompt,
   archived = noArchived, archivedProjects, onRestore, skills = noSkills, onSkill, content = null, onContent, onOfferMeaning, claudeCode = null, onClaudeCode, settings, settingsPluginPages, onSetting, onWant }: {
   snapshot: WorkspaceSnapshot | null;
   /** The settings the window knows: a query finds them, and the pages of Settings, in a group of their own; absent where Settings is not this window's. */
@@ -126,6 +134,8 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
   onContent?: (hit: LocalSearchHit) => void;
   /** Opens the dialog of search by meaning; given while it is offered. */
   onOfferMeaning?: () => void;
+  /** Closes search and writes literal text back into the prompt (e.g. `/ ` or `//` after `/` at an empty prompt). */
+  onKeepInPrompt?: (text: string) => void;
   onClose: () => void;
 }) {
   const { t, locale } = useShellLanguage();
@@ -329,7 +339,14 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
           aria-controls="search-results" aria-activedescendant={rows[index] ? `search-option-${index}` : undefined}
           placeholder={t(scoped ? content && scope !== null ? "Search sessions and conversations" : "Search sessions"
             : content ? "Search sessions, conversations, files, commands and docs…" : "Search sessions, projects, files and commands…")} aria-label={t("Search")} value={text}
-          onChange={event => { setText(event.target.value); setActive(0); }} />
+          onChange={event => {
+            const next = event.target.value;
+            if (onKeepInPrompt && shouldDismissCommandSearchToPrompt(!!start.fromPrompt, text, next)) {
+              onKeepInPrompt(next);
+              return;
+            }
+            setText(next); setActive(0);
+          }} />
         {searching && <ActivitySpinner size={13} />}
       </div>
       {!scoped && <div className="global-search-categories" role="tablist" aria-label={t("Search in")}>

@@ -173,6 +173,89 @@ test("typing / opens the skill picker, a choice writes /name, and a deletion, a 
     assert.equal(await until(`!!${dialog} && ${query} === 't'`), true, "the picker opens after the host allows it, with what was typed");
     await key("Enter", "Enter", 13);
     assert.equal(await until(`!${dialog} && ${prompt} === 'run \`ls\` then /tdd '`), true);
+
+    // Fast rollover typing "What is 1 / 2?" never traps input in the skill picker.
+    await evaluate("{ const p = document.querySelector('#prompt'); p.value = 'What is 1 '; p.focus(); p.setSelectionRange(10, 10) }");
+    await down("/", "Slash", 191, "/");
+    await down(" ", "Space", 32, " ");
+    await up("/", "Slash", 191);
+    await up(" ", "Space", 32);
+    await command("Input.insertText", { text: "2?" });
+    await settle();
+    assert.equal(await evaluate(`!${dialog} && ${prompt} === 'What is 1 / 2?'`), true, "fast rollover 'What is 1 / 2?' keeps the picker closed");
+
+    // Configurable trigger delay: space before the delay cancels opening; pausing opens with typed query; Ctrl+Space bypasses delay.
+    await command("Page.navigate", { url: `${pathToFileURL(page).href}?delay=250` });
+    assert.equal(await until("document.querySelector('#prompt')"), true);
+    await evaluate("document.querySelector('#prompt').focus()");
+    await command("Input.insertText", { text: "What is 1 " });
+    await slash();
+    assert.equal(await evaluate(`!!${dialog}`), false, "delay keeps the picker closed right after /");
+    await key(" ", "Space", 32, " ");
+    await command("Input.insertText", { text: "2?" });
+    await new Promise(resolve => setTimeout(resolve, 350)); // not a limit
+    assert.equal(await evaluate(`!${dialog} && ${prompt} === 'What is 1 / 2?'`), true, "space cancels the delayed popup");
+
+    // Typing filter characters before the delay opens the picker with the query once the delay elapses.
+    await command("Input.insertText", { text: " " });
+    await slash();
+    await command("Input.insertText", { text: "td" });
+    assert.equal(await evaluate(`!!${dialog}`), false, "still waiting for the delay");
+    assert.equal(await until(`!!${dialog} && ${query} === 'td'`), true, "delay elapses and opens with typed query");
+    await key("Escape", "Escape", 27);
+    assert.equal(await until(`!${dialog}`), true);
+
+    // Ctrl+Space reopens immediately without waiting for the delay.
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, modifiers: 2 });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32, modifiers: 2 });
+    assert.equal(await evaluate(`!!${dialog} && ${query} === 'td'`), true, "Ctrl+Space bypasses delay");
+    await key("Escape", "Escape", 27);
+    assert.equal(await until(`!${dialog}`), true);
+
+    // Changing the delay while a timer is armed cancels the pending timer.
+    await evaluate("{ const p = document.querySelector('#prompt'); p.value = 'ask '; p.focus(); p.setSelectionRange(4, 4) }");
+    await slash();
+    assert.equal(await evaluate(`!!${dialog}`), false);
+    await evaluate("window.setDelay(0)");
+    await new Promise(resolve => setTimeout(resolve, 350)); // not a limit
+    assert.equal(await evaluate(`!!${dialog}`), false, "changing delay cancels an armed timer");
+
+    // Blur, Escape, Backspace, and paste each cancel a pending delayed popup.
+    await evaluate("window.setDelay(250)");
+    await evaluate("{ const p = document.querySelector('#prompt'); p.value = 'ask '; p.focus(); p.setSelectionRange(4, 4) }");
+    await slash();
+    await evaluate("document.querySelector('#other').focus()");
+    await new Promise(resolve => setTimeout(resolve, 350)); // not a limit
+    assert.equal(await evaluate(`!!${dialog}`), false, "blur cancels delayed popup");
+
+    await evaluate("{ const p = document.querySelector('#prompt'); p.value = 'ask '; p.focus(); p.setSelectionRange(4, 4) }");
+    await slash();
+    await key("Escape", "Escape", 27);
+    await new Promise(resolve => setTimeout(resolve, 350)); // not a limit
+    assert.equal(await evaluate(`!!${dialog}`), false, "Escape cancels delayed popup");
+
+    await evaluate("{ const p = document.querySelector('#prompt'); p.value = 'ask '; p.focus(); p.setSelectionRange(4, 4) }");
+    await slash();
+    await key("Backspace", "Backspace", 8);
+    await new Promise(resolve => setTimeout(resolve, 350)); // not a limit
+    assert.equal(await evaluate(`!!${dialog}`), false, "Backspace cancels delayed popup");
+
+    // Identical-prefix async `canBegin`: deleting and retyping `/` at the same offset ignores a stale refusal from the first request.
+    await evaluate("window.setDelay(0); window.gateCanBegin = true; window.resetCanBeginGate()");
+    await evaluate("{ const p = document.querySelector('#prompt'); p.value = 'run `ls` then '; p.focus(); p.setSelectionRange(14, 14) }");
+    await slash();
+    assert.equal(await until("window.pendingCanBegin() === 1"), true, "first async canBegin started");
+    await key("Backspace", "Backspace", 8);
+    await slash();
+    assert.equal(await until("window.pendingCanBegin() === 2"), true, "second async canBegin started at identical offset");
+    await evaluate("window.resolveCanBegin(0, false)");
+    await settle();
+    assert.equal(await evaluate(`!!${dialog}`), false, "stale first refusal does not open or break the second request");
+    await evaluate("window.resolveCanBegin(1, true)");
+    assert.equal(await until(`!!${dialog}`), true, "second request still opens the picker cleanly");
+    await key("Escape", "Escape", 27);
+    assert.equal(await until(`!${dialog}`), true);
+
     await command("Browser.close").catch(() => { });
   } finally {
     socket?.close();

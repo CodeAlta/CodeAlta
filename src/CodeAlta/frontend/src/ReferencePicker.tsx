@@ -7,7 +7,7 @@ import { AppIcon } from "./AppIcon";
 import { BrandIcon } from "./BrandIcon";
 import { serviceBrand } from "./brands";
 import { AppWindowSurface } from "./AppWindow";
-import { activeIssueReference, endsTypedIssueNumber, typedIssueNumber } from "./issueReferences";
+import { activeIssueReference, endsTypedIssueNumber, typedIssueNumber, typedLiteralHash } from "./issueReferences";
 import type { MessageKey } from "./localization";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { usePromptPicker } from "./promptPicker";
@@ -254,6 +254,12 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
       if (event.ctrlKey || event.altKey) return;
       // Let the native scope selector handle its own navigation and Enter.
       if (event.target instanceof HTMLSelectElement && event.key !== "Escape") return;
+      // A space or `#` immediately after `#` (empty query) keeps literal `# ` or `##` in the prompt and closes the picker.
+      if (!attaching && query === "" && (event.key === " " || event.key === "#")
+        && event.target === search.current && trigger && input.current?.value === trigger.text) {
+        const literal = typedLiteralHash(trigger.text, trigger.start, event.key);
+        if (literal) { event.preventDefault(); close({ ...literal, keepClosed: true }); return; }
+      }
       // A space, `.`, `)` and the like after only digits end a `#123` the user knew: it stays in the prompt as typed and the picker closes.
       if (endsTypedIssueNumber(event.key) && !attaching && event.target === search.current && trigger && input.current?.value === trigger.text) {
         const typed = typedIssueNumber(trigger.text, trigger.start, trigger.end, query, event.key);
@@ -278,7 +284,14 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
           leftIcon={<AppIcon name="search" size={15} className="bp6-icon" />} placeholder={searchLabel}
           role="combobox" aria-expanded="true" aria-controls={listId} aria-label={searchLabel}
           aria-activedescendant={rows[index] ? `${listId}-${index}` : undefined}
-          onChange={event => { setQuery(event.target.value); first(); }} />
+          onChange={event => {
+            const value = event.target.value;
+            if (!attaching && query === "" && /^[\s#]/u.test(value) && trigger && input.current?.value === trigger.text) {
+              const literal = typedLiteralHash(trigger.text, trigger.start, value);
+              if (literal) { close({ ...literal, keepClosed: true }); return; }
+            }
+            setQuery(value); first();
+          }} />
         <Checkbox checked={includeClosed} label={t("Include closed")} onChange={event => { setIncludeClosed(event.currentTarget.checked); first(); }} />
       </div>
       {!attaching && sources && <div className="reference-kinds" role="group" aria-label={t("Show")}>

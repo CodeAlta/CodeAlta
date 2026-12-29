@@ -78,6 +78,10 @@ internal sealed record DesktopShellEvent(string Kind, int RunningSessions, int B
     /// <summary>The rejection details of a <c>deep-link-rejected</c> notice.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DesktopShellDeepLinkRejected? DeepLinkRejected { get; init; }
+
+    /// <summary>The prompt popup delay, in milliseconds, of a <c>prompt-popup-delay</c> notice.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? PromptPopupDelay { get; init; }
 }
 
 /// <summary>Opens a new session (never auto-sent) in a project or global chat with an optional prefilled prompt.</summary>
@@ -774,6 +778,34 @@ internal sealed class DesktopShell
         }
 
         if (preferences is not null) _writer.Write();
+    }
+
+    /// <summary>The user's setting: milliseconds to wait after typing a prompt trigger character before opening its popup.</summary>
+    internal int PromptPopupDelay { get { lock (_gate) return _preferences.PromptPopupDelay; } }
+
+    /// <summary>Changes that setting, keeps it, and tells the pages (a <c>prompt-popup-delay</c> notice).</summary>
+    /// <param name="value">The delay in milliseconds (0–2000).</param>
+    /// <returns>True when <paramref name="value"/> is within range.</returns>
+    internal bool SetPromptPopupDelay(int value)
+    {
+        if (!DesktopPreferences.IsPromptPopupDelay(value)) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            if (_preferences.PromptPopupDelay != value)
+            {
+                _preferences = _preferences with { PromptPopupDelay = value };
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            _writer.Write();
+            Publish(new("prompt-popup-delay", 0) { PromptPopupDelay = value });
+        }
+
+        return true;
     }
 
     /// <summary>The user's setting: the editor folders and files are opened in beside the code editor of CodeAlta.</summary>

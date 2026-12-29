@@ -7,6 +7,7 @@ import type { useLocalDraftImages } from "./useLocalDraftImages";
 import { equationKey, type PromptInput } from "./PromptEditor";
 import { useSnippetsContext } from "./snippets/useSnippets";
 import { dispatchComposerKey, dispatchTransientComposerKey } from "./composerKeyboard";
+import { useDelayedCommandSlash, type OpenCommandSearch } from "./promptPicker";
 import { AppIcon } from "./AppIcon";
 import { ComposerSurface } from "./ComposerSurface";
 import { AttachMenu, AttachMenuItems } from "./PromptImageAttachments";
@@ -46,7 +47,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
   sessionId: string; provider: string | null;
   draftIndicators: ReturnType<typeof createDraftIndicators>; reason?: string;
   infoControl?: ReactNode;
-  onOpenHelp?: () => void; onOpenCommands?: () => void;
+  onOpenHelp?: () => void; onOpenCommands?: OpenCommandSearch;
   localDraft?: {
     /** The text of the draft as it is now, and how to follow it: each keystroke renders this prompt, not its owner. */
     read: () => string; subscribe: (listener: () => void) => () => void;
@@ -89,6 +90,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
     },
     attached: entry => holdsShellOutput(localImages?.images ?? [], entry), notice: setShellNotice,
     slot: shell?.slot ?? null, active, onSubmit: () => { shellPrompt.take(); } });
+  const delayedCommandSlash = useDelayedCommandSlash({ input: promptInput, edit, enabled: !!localDraft && !localDraft.busy && !expanded && !shellPrompt.mode, onOpenCommands });
   // A draft in shell mode runs its command on Enter, whatever its Send would do.
   const submitDraft = () => { if (!shellPrompt.take() && localDraft && !localDraft.disabled) localDraft.submit(); };
   const referenceScope = useContext(ProjectReferenceContext);
@@ -190,7 +192,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
         if (!shellPrompt.mode && dispatchTransientComposerKey({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
           altKey: event.altKey, metaKey: event.metaKey, isComposing: event.nativeEvent.isComposing,
           keyCode: event.nativeEvent.keyCode, repeat: event.repeat, defaultPrevented: event.defaultPrevented },
-        promptInput.current!, onOpenHelp, onOpenCommands)) { event.preventDefault(); event.stopPropagation(); return; }
+        promptInput.current!, onOpenHelp, delayedCommandSlash.active ? undefined : () => { onOpenCommands?.(); })) { event.preventDefault(); event.stopPropagation(); return; }
         if (localDraft && dispatchComposerKey({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
           altKey: event.altKey, metaKey: event.metaKey, isComposing: event.nativeEvent.isComposing,
           keyCode: event.nativeEvent.keyCode, repeat: event.repeat, defaultPrevented: event.defaultPrevented },
@@ -205,7 +207,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
         {localDraft && !expanded && !shellPrompt.mode && <ProjectReferencePicker text={text} edit={edit} input={promptInput} />}
         {localDraft && !expanded && !shellPrompt.mode && <ReferencePicker edit={edit} input={promptInput} openRequest={issueRequest} onAttach={attachIssues} />}
         {modelReferenceScope && localDraft && !localDraft.busy && !expanded && !shellPrompt.mode && <ModelReferencePicker input={promptInput} />}
-        {localDraft && !expanded && !shellPrompt.mode && <SkillPromptPicker edit={edit} input={promptInput} />}
+        {localDraft && !expanded && !shellPrompt.mode && <SkillPromptPicker edit={edit} input={promptInput} suppressLeadingSlash={delayedCommandSlash.isOwning} />}
         <p id={`catalog-draft-status-${sessionId}`} className="sr-only">{reason ?? t("Sending requires the desktop app.")}</p>
         {localDraft && <MicButton owner={`draft:${sessionId}`} input={promptInput} disabled={expanded || localDraft.busy} visible={active}
           id={active ? "dictate-prompt" : `dictate-prompt-${sessionId}`} onSend={() => { if (!localDraft.disabled) localDraft.submit(); }} />}

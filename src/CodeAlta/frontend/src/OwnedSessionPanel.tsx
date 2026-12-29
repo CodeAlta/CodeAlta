@@ -73,6 +73,7 @@ import { SessionMemoryModeSelect, useSessionMemoryMode } from "./memory/SessionM
 import { MemorySpaceContext, OpenMemorySettingsContext } from "./memory/memoryTimeline";
 import { chosenPermissionMode, offeredPermissionModes, permissionModeName } from "./permissionModes";
 import { dispatchComposerKey, dispatchTransientComposerKey } from "./composerKeyboard";
+import { useDelayedCommandSlash, type OpenCommandSearch } from "./promptPicker";
 import { ExpandedPromptEditor } from "./ExpandedPromptEditor";
 import type { createReminderActions } from "./reminderActions";
 import { validReminderList } from "./reminderListObservation";
@@ -172,7 +173,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
    */
   archive?: Readonly<{ asks: boolean; run: () => void; question?: ReactNode }> | null;
   onOpenHelp?: () => void;
-  onOpenCommands?: () => void;
+  onOpenCommands?: OpenCommandSearch;
   /** Handles /ask locally; the question never enters the session or its queue. */
   onSideQuestion?: (question: string) => void;
   /** Handles /fork [prompt] locally by opening the Fork dialog with the optional initial prompt. */
@@ -858,6 +859,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     enabled: !pending && !invalidEpoch && canAdmit(), attach: setShellAttached, attached: entry => holdsShellOutput(images, entry),
     notice: setSideQuestionNotice, onEdit: () => { inputRevision.current++; recall.current = noPromptRecall; },
     onPanel: onShellPanel, slot: shellSlot, active: active && observing, onSubmit: () => submit() });
+  const delayedCommandSlash = useDelayedCommandSlash({ input: promptInput, edit: editText, enabled: !pending && !expanded && !invalidEpoch && !shell.mode, onOpenCommands });
   // Intercept before queueing, steering, prompt history, or provider selection. Attachments never travel with /ask.
   function takeSideQuestion(question = parseSideQuestion(latestText.current)): boolean {
     if (question === null || !onSideQuestion) return false;
@@ -1853,11 +1855,11 @@ ${value}` : value);
           recallSentPrompt(event.key === "ArrowUp" ? -1 : 1);
           return;
         }
-        // A command is plain text: `?` and `/` open nothing there.
+        // A command is plain text: `?` and `/` open nothing there. When a trigger delay is configured, `/` enters the prompt instead.
         if (!shell.mode && dispatchTransientComposerKey({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
           altKey: event.altKey, metaKey: event.metaKey, isComposing: event.nativeEvent.isComposing,
           keyCode: event.nativeEvent.keyCode, repeat: event.repeat, defaultPrevented: event.defaultPrevented },
-        promptInput.current!, onOpenHelp, onOpenCommands)) { event.preventDefault(); event.stopPropagation(); return; }
+        promptInput.current!, onOpenHelp, delayedCommandSlash.active ? undefined : () => { onOpenCommands?.(); })) { event.preventDefault(); event.stopPropagation(); return; }
         if (dispatchComposerKey({ key: event.key, ctrlKey: event.ctrlKey,
           shiftKey: event.shiftKey, altKey: event.altKey, metaKey: event.metaKey,
           isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode,
@@ -1998,7 +2000,7 @@ ${value}` : value);
       {!pending && !expanded && !invalidEpoch && !shell.mode && <ReferencePicker edit={editText} input={promptInput} openRequest={issueRequest} onAttach={attachIssues} />}
       {modelReferenceScope && !pending && !expanded && !invalidEpoch && !shell.mode && <ModelReferencePicker input={promptInput} />}
       {!pending && !expanded && !invalidEpoch && !shell.mode && <PluginPromptPickers edit={editText} input={promptInput} sessionId={sessionId} />}
-      {!pending && !expanded && !invalidEpoch && !shell.mode && <SkillPromptPicker edit={editText} input={promptInput} />}
+      {!pending && !expanded && !invalidEpoch && !shell.mode && <SkillPromptPicker edit={editText} input={promptInput} suppressLeadingSlash={delayedCommandSlash.isOwning} />}
       <span className="sr-only">{t("Enter to send or enqueue while busy · Shift+Enter for a new line · {shortcut} to send now (steer)", { shortcut: navigator.platform.startsWith("Mac") ? "Cmd+Enter" : "Ctrl+Enter" })}</span>
       {(composerBusy || availableAbortRun || pendingAbortRun) && <Button intent="danger" icon={<AppIcon name="stop" size={16} fill="currentColor" />} onClick={abortRun}
         data-composer-command={active ? "abort" : undefined}

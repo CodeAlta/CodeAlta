@@ -89,6 +89,8 @@ test("Fleet pages, per-feature log levels, and newly indexed settings are found 
   assert.ok(ids("release notes").includes("about.release_notes.hide_on_startup"));
   assert.ok(ids("check connection").includes("network.connection_check"));
   assert.ok(ids("client configuration").includes("mcp_host.client_configuration"));
+  assert.ok(ids("popup delay").includes("general.prompt_popup_delay"));
+  assert.ok(ids("slash").includes("general.prompt_popup_delay"));
   assert.ok(searchSettings(builtInSettings, "policies", "en").pages.some(match => match.page.id === "fleetPolicies"));
   assert.ok(searchSettings(builtInSettings, "audit log", "en").pages.some(match => match.page.id === "fleetAudit"));
 });

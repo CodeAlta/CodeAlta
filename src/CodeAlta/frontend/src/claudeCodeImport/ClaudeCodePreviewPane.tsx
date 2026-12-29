@@ -13,6 +13,7 @@ import { claudeCodeTabProvider, type FileTab } from "../fileTabs";
 import { persistDraft, restoreDraft, type createDraftIndicators, type createLocalDrafts } from "../promptDraft";
 import type { createImageDrafts } from "../promptImages";
 import { useShellLanguage } from "../shellLanguage";
+import type { OpenCommandSearch } from "../promptPicker";
 import { createTimelineScrollMemory, useTimelinePosition } from "../timelineScroll";
 import { useLocalDraftImages } from "../useLocalDraftImages";
 import {
@@ -78,7 +79,7 @@ export function ClaudeCodePreviewPane({ tab, epoch, spaceId = null, api, preview
    * when a message waits under the preview.
    */
   onExisting: (sessionId: string, keep: boolean) => void;
-  onOpenHelp?: () => void; onOpenCommands?: () => void;
+  onOpenHelp?: () => void; onOpenCommands?: OpenCommandSearch;
 }) {
   const { t, locale } = useShellLanguage();
   const cliSessionId = tab.key ?? "";

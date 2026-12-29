@@ -139,8 +139,18 @@ export function MarkdownPromptEditor({
     size();
 
     let reverting = false;
+    let disposed = false;
+    let pendingInput = false;
     let lastSelection = instance.getSelection();
     let previous = model.getValue();
+    // Monaco fires onDidChangeContent before updating instance.getSelection(). Flush the synthetic `input` event right
+    // after the synchronous cursor update (or on a microtask if the selection did not move, e.g. forward Delete) so
+    // listeners like prompt pickers always observe matching value and caret offsets.
+    const flushInput = () => {
+      if (!pendingInput || disposed) return;
+      pendingInput = false;
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+    };
     const changed = model.onDidChangeContent(event => {
       if (reverting) return;
       const next = model.getValue();
@@ -159,11 +169,13 @@ export function MarkdownPromptEditor({
       latest.current.onContentChange?.(next, previous, event.changes);
       previous = next;
       if (!syncing.current) latest.current.onChange(next);
-      node.dispatchEvent(new Event("input", { bubbles: true }));
+      pendingInput = true;
+      queueMicrotask(flushInput);
     });
     const selection = instance.onDidChangeCursorSelection(() => {
       if (reverting) return;
       lastSelection = instance.getSelection();
+      flushInput();
       node.dispatchEvent(new Event("select"));
       latest.current.onSelectionChange?.();
     });
@@ -174,6 +186,8 @@ export function MarkdownPromptEditor({
     const cleanupReady = latest.current.onEditorReady?.(instance, model, node);
 
     return () => {
+      disposed = true;
+      pendingInput = false;
       cleanupReady?.();
       node.removeEventListener("keydown", keepPageSelection, true);
       unfollowTheme();

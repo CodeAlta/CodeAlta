@@ -33,6 +33,17 @@ export function typedIssueNumber(text: string, start: number, end: number, query
 }
 
 /**
+ * Keeps a literal `# ` or `##` typed right after `#` (empty query) as plain text in the prompt (for Markdown headings
+ * or prose like `item # 1`), inserting right after the `#` so any text that follows it (e.g. `#Title` -> `# Title`)
+ * is preserved, and placing the caret after what was typed.
+ */
+export function typedLiteralHash(text: string, start: number, typed: string) {
+  if (!typed || !/^[\s#]/u.test(typed) || start < 0 || start >= text.length || text[start] !== "#") return null;
+  const value = text.slice(0, start + 1) + typed + text.slice(start + 1);
+  return value.length <= 32768 ? { text: value, caret: start + 1 + typed.length } : null;
+}
+
+/**
  * Replaces the `#token` with a Markdown link to the issue, as the terminal UI does: `[#123](url)`. The host
  * only hands out links to the repository's own provider; here the link must be plain `https` text that
  * cannot end the Markdown link early.

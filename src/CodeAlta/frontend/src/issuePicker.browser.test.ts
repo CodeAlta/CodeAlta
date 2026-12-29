@@ -219,6 +219,37 @@ test("issues checked in the picker opened by the attach menu are attached, and #
     await key("Escape", "Escape", 27);
     assert.equal(await until(`!${dialog}`), true);
 
+    // A space or `#` immediately after `#` (empty query) closes the picker and keeps literal `# ` or `##` in the prompt.
+    await evaluate("{ const area = document.querySelector('#prompt'); area.value = ''; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); }");
+    await typed("#");
+    assert.equal(await until(dialog), true, "# at start of prompt opens the picker");
+    await key(" ", "Space", 32);
+    assert.equal(await until(`!${dialog} && ${prompt} === '# '`), true, "space right after # closes picker and writes '# '");
+    await command("Input.insertText", { text: "Heading" });
+    assert.equal(await evaluate(prompt), "# Heading");
+    await typed(" item #");
+    assert.equal(await until(dialog), true, "# after space opens the picker");
+    await key(" ", "Space", 32);
+    assert.equal(await until(`!${dialog} && ${prompt} === '# Heading item # '`), true, "space right after mid-prompt # closes picker");
+    await evaluate("{ const area = document.querySelector('#prompt'); area.value = ''; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); }");
+    await typed("#");
+    assert.equal(await until(dialog), true);
+    await typed("#");
+    assert.equal(await until(`!${dialog} && ${prompt} === '##'`), true, "second # closes picker for Markdown headings");
+    await command("Input.insertText", { text: " Subheading" });
+    assert.equal(await evaluate(`!${dialog} && ${prompt} === '## Subheading'`), true);
+    // Typing # then space or # right before existing text preserves the existing word.
+    await evaluate("{ const area = document.querySelector('#prompt'); area.value = 'Title'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); area.setSelectionRange(0, 0); }");
+    await typed("#");
+    assert.equal(await until(dialog), true);
+    await key(" ", "Space", 32);
+    assert.equal(await until(`!${dialog} && ${prompt} === '# Title'`), true, "space after # before existing text preserves the word");
+    await evaluate("{ const area = document.querySelector('#prompt'); area.value = 'Title'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); area.setSelectionRange(0, 0); }");
+    await typed("#");
+    assert.equal(await until(dialog), true);
+    await typed("#");
+    assert.equal(await until(`!${dialog} && ${prompt} === '##Title'`), true, "second # before existing text preserves the word");
+
     // Pasted text ending in a token does not open the picker, not even at the key-up that ends the paste.
     await evaluate("{ const area = document.querySelector('#prompt'); area.value = ''; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); }");
     await evaluate("{ const area = document.querySelector('#prompt'); area.dispatchEvent(new Event('paste', { bubbles: true })); document.execCommand('insertText', false, 'see #test'); }");

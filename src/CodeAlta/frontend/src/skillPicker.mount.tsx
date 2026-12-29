@@ -5,6 +5,7 @@
 import { StrictMode, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SkillPromptPicker } from "./SkillPromptPicker";
+import { PromptTriggerDelayContext } from "./promptPicker";
 import { SkillChoicesContext, type SkillChoices } from "./skillMentions";
 import type { PromptInput } from "./PromptEditor";
 import { dismissDialogsOnOutsidePress } from "./modalDialogs";
@@ -22,14 +23,26 @@ dismissDialogsOnOutsidePress(document);
 function Fixture() {
   const input = useRef<HTMLTextAreaElement>(null);
   const [refreshes, setRefreshes] = useState(0);
+  const [delay, setDelay] = useState(() => Number(new URLSearchParams(location.search).get("delay") ?? "0") || 0);
+  const queue = useRef<((value: boolean) => void)[]>([]);
+  Object.assign(window, {
+    setDelay,
+    pendingCanBegin: () => queue.current.length,
+    resolveCanBegin: (index: number, value: boolean) => { const fn = queue.current[index]; if (fn) { queue.current[index] = () => {}; fn(value); } },
+    resetCanBeginGate: () => { queue.current = []; },
+  });
   const choices = useMemo<SkillChoices>(() => ({ skills, refresh: () => setRefreshes(value => value + 1), mentions: async () => [],
     // The host of the fixture: a `/` after a backtick left open is in code; it answers after a moment, as a host does.
-    canBegin: (text, at) => new Promise(resolve => setTimeout(() => resolve(text.slice(0, at).split("`").length % 2 === 1), 30)) }), []);
-  return <SkillChoicesContext.Provider value={choices}>
+    // When `window.gateCanBegin` is true, tests manually control resolution order for race testing.
+    canBegin: (text, at) => (window as Window & { gateCanBegin?: boolean }).gateCanBegin
+      ? new Promise<boolean>(resolve => { queue.current.push(resolve); })
+      : new Promise(resolve => setTimeout(() => resolve(text.slice(0, at).split("`").length % 2 === 1), 30)) }), []);
+  return <PromptTriggerDelayContext.Provider value={delay}><SkillChoicesContext.Provider value={choices}>
     <output id="refreshes">{refreshes}</output>
+    <button id="other" type="button">Other</button>
     <textarea id="prompt" ref={input} />
     <SkillPromptPicker edit={text => { if (input.current) input.current.value = text; }} input={input as React.RefObject<PromptInput | null>} />
-  </SkillChoicesContext.Provider>;
+  </SkillChoicesContext.Provider></PromptTriggerDelayContext.Provider>;
 }
 // Under StrictMode, as in the application: React then runs each effect of a new component twice.
 createRoot(document.getElementById("root")!).render(<StrictMode><Fixture /></StrictMode>);

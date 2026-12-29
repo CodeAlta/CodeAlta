@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeIssueReference, insertIssueReference, endsTypedIssueNumber, insertIssueReferences, typedIssueNumber } from "./issueReferences";
+import { activeIssueReference, insertIssueReference, endsTypedIssueNumber, insertIssueReferences, typedIssueNumber, typedLiteralHash } from "./issueReferences";
 
 test("# opens the issue picker at a word start and carries the typed query", () => {
   assert.deepEqual(activeIssueReference("#", 1), { start: 0, end: 1, query: "" });
@@ -33,6 +33,19 @@ test("digits and a space keep the number as typed", () => {
   assert.equal(typedIssueNumber("#", 0, 1, "12", "#"), null);
   for (const key of [" ", ".", ",", ";", ":", "!", "?", ")", "]", "}"]) assert.equal(endsTypedIssueNumber(key), true, key);
   for (const key of ["a", "1", "#", "-", "(", "Enter", "Tab", ""]) assert.equal(endsTypedIssueNumber(key), false, key);
+});
+
+test("space or # immediately after # keeps literal text in the prompt", () => {
+  assert.deepEqual(typedLiteralHash("#", 0, " "), { text: "# ", caret: 2 });
+  assert.deepEqual(typedLiteralHash("#", 0, "#"), { text: "##", caret: 2 });
+  assert.deepEqual(typedLiteralHash("item #", 5, " "), { text: "item # ", caret: 7 });
+  assert.deepEqual(typedLiteralHash("item # 1", 5, " "), { text: "item #  1", caret: 7 });
+  // Typing # before existing text preserves the following word instead of replacing it.
+  assert.deepEqual(typedLiteralHash("#Title", 0, " "), { text: "# Title", caret: 2 });
+  assert.deepEqual(typedLiteralHash("#Title", 0, "#"), { text: "##Title", caret: 2 });
+  assert.deepEqual(typedLiteralHash("see #Title", 4, " "), { text: "see # Title", caret: 6 });
+  for (const typed of ["", "a", "1", "crash", "."]) assert.equal(typedLiteralHash("#", 0, typed), null, typed);
+  assert.equal(typedLiteralHash("abc", 0, " "), null);
 });
 
 test("the chosen issue replaces the token with a Markdown link", () => {

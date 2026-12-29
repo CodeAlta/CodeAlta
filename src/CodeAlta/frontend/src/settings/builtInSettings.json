@@ -2,7 +2,7 @@
   "groups": [
     { "group": "Personalization", "pages": [
       { "id": "appearance", "label": "Appearance", "icon": "palette", "keywords": ["theme", "dark", "light", "color", "colour", "scheme", "custom palette", "scene", "background", "backdrop", "wallpaper", "shader", "animation", "transparency", "opacity", "font", "fonts", "width", "timeline", "explorer", "project rail", "sub-agent", "title bar", "elevation", "folded images", "diff"] },
-      { "id": "general", "label": "General", "icon": "settings", "keywords": ["language", "welcome", "startup", "close", "sleep", "awake", "editor", "external editor", "custom editor", "remote control", "notifications", "badge", "taskbar", "dock", "tray", "deep link", "url", "protocol", "codealta://"] },
+      { "id": "general", "label": "General", "icon": "settings", "keywords": ["language", "welcome", "startup", "close", "sleep", "awake", "editor", "external editor", "custom editor", "remote control", "notifications", "badge", "taskbar", "dock", "tray", "deep link", "url", "protocol", "codealta://", "prompt", "popup", "delay", "slash"] },
       { "id": "windows", "label": "Windows", "icon": "window", "keywords": ["window", "monitor", "monitors", "display", "restore", "pin", "saved window", "primary", "resolution", "dpi", "scale"] },
       { "id": "speech", "label": "Speech", "icon": "mic", "keywords": ["dictation", "voice", "microphone", "transcription", "speech to prompt", "hugging face", "downloaded models", "shortcut", "f9"] },
       { "id": "search", "label": "Search", "icon": "search", "keywords": ["index", "meaning", "semantic", "embedding", "conversations", "history", "exclude", "privacy", "reindex", "downloaded models", "onnx", "batches"] } ] },
@@ -149,6 +149,10 @@
       "keywords": ["notify", "alert", "badge", "dock", "taskbar", "launcher", "ping", "finished", "turn"],
       "kind": "choice", "choices": [{ "value": "all", "label": "Notification and app icon mark" }, { "value": "mark", "label": "App icon mark only" }, { "value": "off", "label": "Off" }],
       "default": "all", "owner": "host", "agents": "readWrite" },
+    { "id": "general.prompt_popup_delay", "page": "general", "section": "Prompt", "label": "Popup trigger delay (ms)",
+      "help": "Milliseconds to wait after typing /, # or @ before opening its popup (0–2000). Set to 0 to open right away.",
+      "keywords": ["prompt", "composer", "popup", "picker", "slash", "hash", "at", "delay", "milliseconds", "typing", "/", "#", "@"],
+      "kind": "integer", "minimum": 0, "maximum": 2000, "default": 0, "owner": "host", "agents": "readWrite" },
     { "id": "general.terminal_shell", "page": "general", "section": "Terminal", "label": "Shell", "help": "Applies to new terminals",
       "keywords": ["terminal", "shell", "bash", "pwsh", "powershell", "cmd", "zsh", "wsl"],
       "kind": "choice", "default": "default", "owner": "window", "agents": "readWrite" },

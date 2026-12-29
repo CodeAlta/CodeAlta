@@ -1,6 +1,6 @@
 // Test-owned mount of the production composer against a scripted backend: no host and no provider.
 // The fixture plays the host's part: it takes or refuses a Send, starts and ends the run, and takes steering.
-import { createElement, StrictMode, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { createElement, StrictMode, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createSideQuestions } from "./sideQuestion/sideQuestions";
 import { SideQuestionPanel } from "./sideQuestion/SideQuestionPanel";
 import { createShellCommands } from "./shellCommands/shellCommands";
@@ -12,6 +12,10 @@ import { createRoot } from "react-dom/client";
 import { monaco } from "./monaco/monacoEnvironment";
 import { OwnedSessionPanel } from "./OwnedSessionPanel";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
+import { PromptTriggerDelayContext } from "./promptPicker";
+import { SkillChoicesContext, type SkillChoices } from "./skillMentions";
+import { GlobalSearch, type SearchStart } from "./search/GlobalSearch";
+import { typeIntoPrompt } from "./promptTyping";
 import { createMutationCapability, createOwnedSubmissions } from "./sessionOperations";
 import { createSteeringSubmissions } from "./sessionSteering";
 import { createCompactionSubmissions } from "./sessionCompaction";
@@ -225,12 +229,43 @@ function Composer(composer: ComponentProps<typeof OwnedSessionPanel>) {
 // The workspace of the session: the panels over its timeline, among them the slot where the composer shows its shell commands.
 function Workspace() {
   const [shellSlot, setShellSlot] = useState<HTMLDivElement | null>(null);
-  return createElement("div", { className: "session-workspace" },
+  const popupsEnabled = !!(window as Window & { fixturePopups?: boolean }).fixturePopups;
+  const [triggerDelay, setTriggerDelay] = useState(() => (window as Window & { fixtureTriggerDelay?: number }).fixtureTriggerDelay ?? 0);
+  const [searchStart, setSearchStart] = useState<SearchStart | null>(null);
+  const pendingPromptText = useRef<string | null>(null);
+  Object.assign(window, { setTriggerDelay });
+  const skills = useMemo<SkillChoices | null>(() => popupsEnabled ? {
+    skills: [{ name: "tdd", title: "TDD", description: "Test-driven development.", source: "Builtin" }],
+    refresh: () => {},
+    mentions: async () => [],
+    canBegin: async () => true,
+  } : null, [popupsEnabled]);
+  useLayoutEffect(() => {
+    if (searchStart || !pendingPromptText.current) return;
+    const text = pendingPromptText.current;
+    pendingPromptText.current = null;
+    const prompt = document.querySelector<HTMLElement>("#session-prompt");
+    if (prompt) typeIntoPrompt(prompt, text);
+  }, [searchStart]);
+  const openCommands = popupsEnabled ? (initialText = "/", options?: Readonly<{ restoreOnEscape?: string }>) => {
+    if (searchStart) return false;
+    setSearchStart({ text: initialText, fromPrompt: true, restoreOnEscape: options?.restoreOnEscape });
+    return true;
+  } : undefined;
+  const content = createElement("div", { className: "session-workspace" },
     createElement("div", { className: "session-timeline-area" }, createElement(StrictMode, null, createElement(SideQuestionPanel, { store: sideQuestions, sessionId, active: true })),
       createElement("div", { className: "shell-command-slot", ref: setShellSlot })),
     createElement("div", { className: "composer-region" }, createElement(ProjectReferenceContext.Provider, { value: references },
-      createElement(Composer, { ...props,
-        shellCommands, shellSlot, onShellPanel: () => sideQuestions.close(sessionId) } as ComponentProps<typeof OwnedSessionPanel>))));
+      createElement(Composer, { ...props, onOpenCommands: openCommands,
+        shellCommands, shellSlot, onShellPanel: () => sideQuestions.close(sessionId) } as ComponentProps<typeof OwnedSessionPanel>))),
+    searchStart && createElement(GlobalSearch, {
+      snapshot: null, favorites: [], start: searchStart, files: null, available: () => true,
+      onCommand: () => setSearchStart(null), onProject: () => {}, onSession: () => {}, onFile: () => {},
+      onKeepInPrompt: value => { pendingPromptText.current = value; setSearchStart(null); },
+      onClose: () => { if (searchStart.restoreOnEscape) pendingPromptText.current = searchStart.restoreOnEscape; setSearchStart(null); },
+    }));
+  return createElement(PromptTriggerDelayContext.Provider, { value: triggerDelay },
+    createElement(SkillChoicesContext.Provider, { value: skills }, content));
 }
 // The project of the session, for the `@` picker, in the scenarios that ask for it.
 const references = (window as Window & { fixtureReferences?: boolean }).fixtureReferences

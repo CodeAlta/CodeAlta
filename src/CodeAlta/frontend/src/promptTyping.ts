@@ -68,13 +68,13 @@ export function typeIntoPrompt(prompt: HTMLElement, text: string): boolean {
  * takes the keyboard and the character the key types. `/` does what it does in an empty prompt: `openCommands` opens
  * the search of the commands. The event is canceled when the key was used; true then.
  */
-export function typeKeyIntoPrompt(event: KeyboardEvent, page: Document, openCommands: () => void): boolean {
+export function typeKeyIntoPrompt(event: KeyboardEvent, page: Document, openCommands: () => void, triggerDelay = 0): boolean {
   const target = event.target instanceof Element ? event.target : null;
   const text = promptTypedText(event, target);
   if (text === null) return false;
   const prompt = typingPrompt(page);
   if (!prompt || (target && prompt.contains(target))) return false;
-  if (text === "/" && prompt.hasAttribute("data-empty")) openCommands();
+  if (text === "/" && triggerDelay === 0 && prompt.hasAttribute("data-empty")) openCommands();
   else if (!typeIntoPrompt(prompt, text)) return false;
   event.preventDefault();
   return true;

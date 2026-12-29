@@ -141,6 +141,18 @@ internal sealed class DesktopShellService
     }
 
     /// <summary>
+    /// Changes the user's setting for the prompt popup trigger delay, in milliseconds (0–2000). A value out of range
+    /// changes nothing. Every page is told with a <c>prompt-popup-delay</c> notice of <see cref="Watch"/>.
+    /// </summary>
+    [NeoRpcMethod("setPromptPopupDelay")]
+    public DesktopShellPreferences SetPromptPopupDelay(DesktopShellPromptPopupDelayRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _shell?.SetPromptPopupDelay(request.Milliseconds);
+        return Current();
+    }
+
+    /// <summary>
     /// Changes the user's setting for the width of the conversations, in percent of the space of a session (40 to
     /// 100). A width out of range changes nothing. The session the user resized follows the setting again. Every
     /// page is told with <c>session-width</c> notices of <see cref="Watch"/>.
@@ -387,6 +399,7 @@ internal sealed class DesktopShellService
             DeepLinks = _shell.DeepLinks,
             DeepLinksBlockedByPolicy = policyServer is not null ? true : null,
             DeepLinksPolicyServer = policyServer,
+            PromptPopupDelay = _shell.PromptPopupDelay,
         };
     }
 
@@ -496,6 +509,13 @@ internal sealed record DesktopShellPreferences(string Status, string OnClose, bo
     /// <summary>The server whose verified policy disables <c>codealta://</c> deep links; absent otherwise.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? DeepLinksPolicyServer { get; init; }
+
+    /// <summary>
+    /// The user's setting: milliseconds to wait after typing a prompt trigger character before opening its popup
+    /// (0–2000); absent without a shell.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? PromptPopupDelay { get; init; }
 }
 
 /// <summary>Asks to review the commands and the file changes of the sessions, or to approve them automatically.</summary>
@@ -517,6 +537,10 @@ internal sealed record DesktopShellKeepAwakeRequest(bool KeepAwake);
 /// <summary>Asks to change what tells the user that a session is done or waits for them while CodeAlta is in the background.</summary>
 /// <param name="TurnAlerts"><c>all</c> (a notification and the mark of the application), <c>mark</c> (the mark alone) or <c>off</c>.</param>
 internal sealed record DesktopShellTurnAlertsRequest(string? TurnAlerts);
+
+/// <summary>Asks to change the prompt popup trigger delay, in milliseconds (0–2000).</summary>
+/// <param name="Milliseconds">Delay in milliseconds from 0 to 2000.</param>
+internal sealed record DesktopShellPromptPopupDelayRequest(int Milliseconds);
 
 /// <summary>The width one session is shown with instead of the user's setting.</summary>
 internal sealed record DesktopShellSessionWidth(string SessionId, int Percent);

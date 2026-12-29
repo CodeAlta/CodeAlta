@@ -1,7 +1,9 @@
-import { Card, HTMLSelect, Switch } from "@blueprintjs/core";
+import { useState } from "react";
+import { Button, Card, HTMLSelect, NumericInput, Switch } from "@blueprintjs/core";
 import { closeBehavior, closeBehaviorLabel, closeBehaviors, keepRunningPlace, turnAlertChoices, turnAlertHelp, turnAlertLabel, turnAlertMode, type CloseBehavior, type TurnAlertMode } from "./desktopShell";
 import { LandingSettings } from "./landing/LandingSettings";
 import { locales, languageNames, preferenceNotice } from "./localization";
+import { clampPromptTriggerDelayInput, defaultPromptTriggerDelay, maximumPromptTriggerDelay, minimumPromptTriggerDelay } from "./promptPicker";
 import { SettingsField as Field } from "./SettingsField";
 import { useShellLanguage } from "./shellLanguage";
 import type { ExternalEditorsResponse } from "#neoastra";
@@ -11,7 +13,7 @@ import type { SettingEntry } from "./settings/settingsCatalog";
 import type { SettingValueSource } from "./settings/settingValues";
 
 /** Window behavior preferences; their existing stores and shell callbacks remain owned by the window. */
-export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, externalEditor, terminalShell, instance }: {
+export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, promptPopupDelay, externalEditor, terminalShell, instance }: {
   /** Whether the sessions that had Remote Control on have it turned on again when CodeAlta starts. */
   remoteControl?: { reconnect: boolean; set: (value: boolean) => void } | null;
   /** What closing the window does; absent where the application cannot stay anywhere without it. */
@@ -22,6 +24,8 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
   deepLinks?: { on: boolean; blockedByPolicy?: boolean; policyServer?: string | null; set: (value: boolean) => void } | null;
   /** What tells the user that a session is done or waits for them while CodeAlta is in the background; absent where the window has no host to ask. */
   turnAlerts?: { mode: TurnAlertMode; platform: string; set: (value: TurnAlertMode) => void } | null;
+  /** Milliseconds to wait after typing a prompt trigger character before opening its popup; absent where the window has no host to ask. */
+  promptPopupDelay?: { milliseconds: number; set: (value: number) => void } | null;
   /** The editor folders are opened in beside the code editor; absent where the window has no host to ask. */
   externalEditor?: { api: ExternalEditorSettingsApi; onChanged?: (reply: ExternalEditorsResponse) => void } | null;
   /** The default shell for new terminals, also chosen in a terminal's options. */
@@ -30,6 +34,12 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
   instance?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
 }) {
   const { t, locale, choice, issue, setLanguage } = useShellLanguage();
+  const [delayDraft, setDelayDraft] = useState<string | null>(null);
+  const commitDelay = (raw: string) => {
+    const clamped = clampPromptTriggerDelayInput(raw);
+    if (clamped !== null && promptPopupDelay && clamped !== promptPopupDelay.milliseconds) promptPopupDelay.set(clamped);
+    setDelayDraft(null);
+  };
   return <div className="configuration-page settings-card-page" aria-label={t("General")}>
     <header className="page-heading"><span className="eyebrow">{t("Personalization")}</span><h1>{t("General")}</h1></header>
     <div className="settings-grid">
@@ -89,6 +99,26 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
             {[...new Set([...turnAlertChoices(turnAlerts.platform), turnAlerts.mode])].map(mode =>
               <option key={mode} value={mode}>{t(turnAlertLabel(mode, turnAlerts.platform))}</option>)}
           </HTMLSelect>
+        </Field>
+      </Card>}
+      {promptPopupDelay && <Card className="appearance-settings" aria-labelledby="settings-prompt-title">
+        <h2 id="settings-prompt-title">{t("Prompt")}</h2>
+        <Field setting="general.prompt_popup_delay" label={t("Popup trigger delay (ms)")} htmlFor="settings-prompt-popup-delay"
+          notice={<p className="settings-field-help">{t("Milliseconds to wait after typing /, # or @ before opening its popup (0–2000). Set to 0 to open right away.")}</p>}>
+          {promptPopupDelay.milliseconds !== defaultPromptTriggerDelay && <Button variant="minimal" size="small"
+            title={t("Back to its default")} aria-label={t("Back to its default")}
+            onClick={() => { setDelayDraft(null); promptPopupDelay.set(defaultPromptTriggerDelay); }}>{t("Reset")}</Button>}
+          <NumericInput id="settings-prompt-popup-delay" className="setting-control-number"
+            value={delayDraft ?? String(promptPopupDelay.milliseconds)}
+            min={minimumPromptTriggerDelay} max={maximumPromptTriggerDelay}
+            stepSize={50} majorStepSize={100} minorStepSize={null} clampValueOnBlur={false} allowNumericCharactersOnly selectAllOnFocus
+            onValueChange={(_value, text) => setDelayDraft(text)}
+            onButtonClick={(_value, text) => commitDelay(text)}
+            onBlur={event => commitDelay(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter") commitDelay(event.currentTarget.value);
+              else if (event.key === "Escape" && delayDraft !== null) { event.stopPropagation(); setDelayDraft(null); }
+            }} />
         </Field>
       </Card>}
       {externalEditor && <ExternalEditorSettings api={externalEditor.api} onChanged={externalEditor.onChanged} />}

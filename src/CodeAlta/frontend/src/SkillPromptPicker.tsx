@@ -42,7 +42,11 @@ export function SkillChoiceCells({ skill }: { skill: SkillChoice }) {
  * prompt opens the search of the window instead. It never opens by itself for a `/` typed in code (a fenced or indented
  * block, between backticks, also before the closing one is typed) or after a backslash: the host says where code is.
  */
-export function SkillPromptPicker({ edit, input }: { edit: (text: string) => void; input: RefObject<PromptInput | null> }) {
+export function SkillPromptPicker({ edit, input, suppressLeadingSlash }: {
+  edit: (text: string) => void; input: RefObject<PromptInput | null>;
+  /** Returns true while delayed empty-prompt command search currently owns a sole leading `/token`. */
+  suppressLeadingSlash?: () => boolean;
+}) {
   const { t } = useShellLanguage();
   const choices = useContext(SkillChoicesContext);
   const search = useRef<HTMLInputElement>(null);
@@ -51,7 +55,10 @@ export function SkillPromptPicker({ edit, input }: { edit: (text: string) => voi
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   // Only typing `/` opens it by itself: the `/name` it writes is a token, which a deletion or a click leaves as text.
-  const { trigger, dialog, close } = usePromptPicker({ input, edit, enabled: !!choices, focus: search, detect: activeSkillReference, typedOnly: "/",
+  const { trigger, dialog, close } = usePromptPicker({ input, edit, enabled: !!choices, focus: search,
+    detect: activeSkillReference,
+    suppressAutoOpen: suppressLeadingSlash ? (text, span) => span.start === 0 && span.end === text.length && suppressLeadingSlash() : undefined,
+    typedOnly: "/",
     allowed: (text, at) => skillTokenAllowed(choices, text, at),
     onOpen: value => { setQuery(value.query); setSelected(0); choices?.refresh(); } });
   const skills = choices?.skills ?? null;

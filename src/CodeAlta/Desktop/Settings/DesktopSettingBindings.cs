@@ -107,6 +107,9 @@ internal static class DesktopSettingBindings
             }, HasShell);
         Add("general.turn_alerts", () => SettingValues.Of(DesktopPreferences.Name(shell!.TurnAlerts)),
             value => DesktopPreferences.TryParseTurnAlerts(value.GetString(), out var mode) ? Do(() => shell!.SetTurnAlerts(mode)) : "The alerts are all, mark or off.", HasShell);
+        Add("general.prompt_popup_delay", () => SettingValues.Of(shell!.PromptPopupDelay),
+            value => shell!.SetPromptPopupDelay(value.GetInt32()) ? null
+                : $"The prompt popup delay must be between {DesktopPreferences.MinimumPromptPopupDelay} and {DesktopPreferences.MaximumPromptPopupDelay} milliseconds.", HasShell);
         Add("general.external_editor", () => SettingValues.Write(writer =>
         {
             var editor = shell!.ExternalEditor;
