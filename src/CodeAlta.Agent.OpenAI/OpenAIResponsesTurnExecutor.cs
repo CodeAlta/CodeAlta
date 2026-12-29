@@ -37,6 +37,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
     // (openai/codex#51886), or fell silent. Another request can take as long again, so it is sent fewer times.
     private static readonly TimeSpan LongStreamDuration = TimeSpan.FromMinutes(5);
     private const int MaxLongStreamRetries = 2;
+    private const int MaxReasoningOnlyRetries = 2;
     private static readonly Random SharedRandom = Random.Shared;
     private const string WebSocketErrorCodeDataKey = "OpenAI.WebSocketErrorCode";
     private const string WebSocketErrorPayloadDataKey = "OpenAI.WebSocketErrorPayload";
@@ -137,6 +138,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             // a network outage of a minute (TransportRetryDelaySeconds).
             var transportRetries = 0;
             var longStreamRetries = 0;
+            var reasoningOnlyRetries = 0;
             var refreshedCredentialAfterUnauthorized = false;
             var activatedHttpFallbackAfterWebSocketRetries = false;
             var prunedAudio = false;
@@ -506,7 +508,24 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     }
 
                     var (assistantMessage, assistantPartContentIds, providerActivities) = MapAssistantMessage(request, completedResponse, streamedOutputItemIds);
-                    ValidateCodexTerminalResponseShape(provider, assistantMessage, requiresProviderFollowUp);
+                    if (provider.CodexSubscription is not null && !requiresProviderFollowUp && !HasAnswer(assistantMessage))
+                    {
+                        // Reasoning alone is how a model ends a turn it has nothing to add to, and sometimes a slip:
+                        // after its retries the turn ends as the model ended it. A standalone request needs its text.
+                        if (request.IsStandalone || assistantMessage.Parts.Count == 0 || reasoningOnlyRetries++ < MaxReasoningOnlyRetries)
+                        {
+                            throw new OpenAIResponsesProtocolException(
+                                OpenAIResponsesProtocolErrorCode.TerminalResponseWithoutAssistantOutput,
+                                "ChatGPT/Codex terminal response completed without assistant output or a tool call.");
+                        }
+
+                        await onSessionUpdate(new AgentTurnSessionUpdate
+                        {
+                            Kind = AgentSessionUpdateKind.Warning,
+                            Message = "The model ended its turn without an answer.",
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+
                     attemptState.CommittedFinalContent = true;
                     UpdateLiveContinuation(request, fullOptions, completedResponse, assistantMessage);
                     WriteCodexConsoleDiagnostic(
@@ -2377,27 +2396,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
         return JsonDocument.Parse(stream.ToArray()).RootElement.Clone();
     }
 
-    private static void ValidateCodexTerminalResponseShape(
-        OpenAIProviderOptions provider,
-        AgentConversationMessage assistantMessage,
-        bool requiresProviderFollowUp)
-    {
-        if (provider.CodexSubscription is null)
-        {
-            return;
-        }
-
-        if (requiresProviderFollowUp || assistantMessage.Parts.Any(static part =>
-                part is AgentMessagePart.ToolCall ||
-                part is AgentMessagePart.Text text && !string.IsNullOrWhiteSpace(text.Value)))
-        {
-            return;
-        }
-
-        throw new OpenAIResponsesProtocolException(
-            OpenAIResponsesProtocolErrorCode.TerminalResponseWithoutAssistantOutput,
-            "ChatGPT/Codex terminal response completed without assistant output or a tool call.");
-    }
+    private static bool HasAnswer(AgentConversationMessage assistantMessage)
+        => assistantMessage.Parts.Any(static part =>
+            part is AgentMessagePart.ToolCall ||
+            part is AgentMessagePart.Text text && !string.IsNullOrWhiteSpace(text.Value));
 
     private static string? ResolveCompletedItemContentId(
         ResponseResult response,

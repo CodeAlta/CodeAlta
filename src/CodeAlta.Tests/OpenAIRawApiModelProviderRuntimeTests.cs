@@ -2174,41 +2174,43 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         Assert.AreEqual(OpenAIResponsesProtocolErrorCode.StreamClosedBeforeTerminalResponse, protocolException.ErrorCode);
     }
 
+    // A model that has nothing more to say ends its turn with its reasoning alone: asked again twice, since some of
+    // these answers are slips, the turn then ends as the model ended it.
     [TestMethod]
-    public async Task OpenAIResponsesTurnExecutor_CodexRejectsTerminalReasoningOnlyResponse()
+    public async Task OpenAIResponsesTurnExecutor_ACodexResponseOfReasoningAlone_EndsTheTurnAfterTwoRetries()
     {
-        var reasoningOnlyResponse = new ResponseResult
-        {
-            Id = "response-reasoning-only",
-            CreatedAt = DateTimeOffset.UtcNow,
-            Model = "gpt-5.3-codex",
-            Status = ResponseStatus.Completed,
-        };
-        reasoningOnlyResponse.OutputItems.Add(new ReasoningResponseItem("Still thinking."));
-        var reasoningOnlyUpdate = CreateCompletedUpdate(reasoningOnlyResponse);
-        var responsesClient = new RecordingOpenAIResponseClient(
-        [
-            [reasoningOnlyUpdate],
-            [reasoningOnlyUpdate],
-            [reasoningOnlyUpdate],
-            [reasoningOnlyUpdate],
-            [reasoningOnlyUpdate],
-            [reasoningOnlyUpdate],
-        ]);
-        var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
-        {
-            ProviderKey = "codex",
-            ResponsesClientFactory = _ => responsesClient,
-            CodexSubscription = new OpenAICodexSubscriptionOptions
+        var responsesClient = new RecordingOpenAIResponseClient([.. Enumerable.Repeat(CreateReasoningOnlyBatch(), 6)]);
+        var executor = new OpenAIResponsesTurnExecutor(CreateCodexHttpOptions(responsesClient));
+        var sessionUpdates = new List<AgentTurnSessionUpdate>();
+
+        var response = await executor.ExecuteTurnAsync(
+            CreateCodexTurnRequest(),
+            static (_, _) => ValueTask.CompletedTask,
+            (update, _) =>
             {
-                Experimental = true,
-                ResponseTransport = "http",
-            },
-        });
+                sessionUpdates.Add(update);
+                return ValueTask.CompletedTask;
+            }).ConfigureAwait(false);
+
+        Assert.HasCount(3, responsesClient.Requests);
+        Assert.AreEqual("Still thinking.", response.AssistantMessage.Parts.OfType<AgentMessagePart.Reasoning>().Single().Value);
+        Assert.IsFalse(response.RequiresProviderFollowUp);
+        Assert.AreEqual(AgentSessionUpdateKind.Warning, sessionUpdates[^1].Kind);
+    }
+
+    // A compaction or a side question needs the text it asks for.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task OpenAIResponsesTurnExecutor_CodexRejectsAStandaloneOrEmptyResponseWithoutAnswer(bool standalone)
+    {
+        var batch = standalone ? CreateReasoningOnlyBatch() : [CreateCompletedUpdate(CreateCompletedCodexResponse())];
+        var responsesClient = new RecordingOpenAIResponseClient([.. Enumerable.Repeat(batch, 6)]);
+        var executor = new OpenAIResponsesTurnExecutor(CreateCodexHttpOptions(responsesClient));
 
         var exception = await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(
                 () => executor.ExecuteTurnAsync(
-                    CreateCodexTurnRequest(),
+                    CreateCodexTurnRequest() with { IsStandalone = standalone },
                     static (_, _) => ValueTask.CompletedTask))
             .ConfigureAwait(false);
 
@@ -2217,6 +2219,22 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         var protocolException = Assert.IsInstanceOfType<OpenAIResponsesProtocolException>(translatedException.InnerException);
         Assert.AreEqual(OpenAIResponsesProtocolErrorCode.TerminalResponseWithoutAssistantOutput, protocolException.ErrorCode);
     }
+
+    private static IReadOnlyList<StreamingResponseUpdate> CreateReasoningOnlyBatch()
+    {
+        var response = CreateCompletedCodexResponse();
+        response.OutputItems.Add(new ReasoningResponseItem("Still thinking."));
+        return [CreateCompletedUpdate(response)];
+    }
+
+    private static ResponseResult CreateCompletedCodexResponse()
+        => new()
+        {
+            Id = "response-without-answer",
+            CreatedAt = DateTimeOffset.UtcNow,
+            Model = "gpt-5.3-codex",
+            Status = ResponseStatus.Completed,
+        };
 
     [TestMethod]
     public async Task OpenAIResponsesTurnExecutor_NormalizesRotatingCopilotDeltaItemIds()
