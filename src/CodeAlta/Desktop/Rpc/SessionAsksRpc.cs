@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Reviews;
 using CodeAlta.Desktop.SessionHosts;
@@ -239,7 +240,7 @@ internal sealed class SessionAsksService
         => head is null ? null : new(ToWire(head.Handle), head.Request, head.State, head.Immediate);
 
     internal static SessionAskDisposition? ToWire(OwnedAskDisposition? disposition)
-        => disposition is null ? null : new(disposition.ActionId, ToWire(disposition.Handle), disposition.Status, disposition.RunId);
+        => disposition is null ? null : new(disposition.ActionId, ToWire(disposition.Handle), disposition.Status, disposition.RunId, disposition.Reason);
 
     internal static bool TryHandle(SessionAskHandle? value, [NotNullWhen(true)] out OwnedAskHandle? handle)
     {
@@ -268,7 +269,8 @@ internal sealed record SessionAskHandle(Guid OperationId, Guid RuntimeInstanceId
     string ProviderId, string SessionId, string RunId, string AskId, string ResponseGeneration);
 /// <param name="Immediate">Whether the ask is shown at once, while the turn of its session runs: a question of a script (<c>ask()</c>).</param>
 internal sealed record SessionAskHead(SessionAskHandle Handle, AltaAskRequest Request, string State, bool Immediate);
-internal sealed record SessionAskDisposition(Guid ActionId, SessionAskHandle Handle, string Status, string? RunId);
+internal sealed record SessionAskDisposition(Guid ActionId, SessionAskHandle Handle, string Status, string? RunId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null);
 /// <summary>An answer or a cancel of the pending ask. <paramref name="Review"/> is the verdict of a review request.</summary>
 internal sealed record SessionAskAction(Guid ActionId, SessionAskHandle Handle, IReadOnlyList<AltaAskAnswer> Answers, SessionAskReview? Review = null);
 /// <summary>What the user decides of the review a request asks for; the comments are those of the review store.</summary>

@@ -31,7 +31,12 @@ public sealed record OwnedAskPage(OwnedAskHead? Head, OwnedAskDisposition? Lates
 public sealed record OwnedAskAction(Guid ActionId, OwnedAskHandle Handle, IReadOnlyList<AltaAskAnswer> Answers, string? Review = null);
 
 /// <summary>Retained backend evidence for an original action, not transport acknowledgment or provider success.</summary>
-public sealed record OwnedAskDisposition(Guid ActionId, OwnedAskHandle Handle, string Status, string? RunId = null);
+/// <param name="ActionId">The action identifier.</param>
+/// <param name="Handle">The ask handle this outcome describes.</param>
+/// <param name="Status">The outcome status (<c>submitting</c>, <c>admitted</c>, <c>not_admitted</c>, <c>indeterminate</c>, <c>cancelled</c>, <c>rejected</c>, <c>conflict</c>, <c>capacity</c>, <c>closed</c>, <c>disabled</c>).</param>
+/// <param name="RunId">The admitted run or queued prompt identifier, when admitted.</param>
+/// <param name="Reason">Why admission was refused (for example <c>busy</c>, <c>capacity</c>, <c>closed</c>, <c>conflict</c>, <c>expired</c>), when <paramref name="Status"/> is <c>not_admitted</c>.</param>
+public sealed record OwnedAskDisposition(Guid ActionId, OwnedAskHandle Handle, string Status, string? RunId = null, string? Reason = null);
 
 // Only the private ask owner creates this context and the command owner preserves its reference identity.
 internal sealed class OwnedAskSubmission(Guid actionId, string askId)

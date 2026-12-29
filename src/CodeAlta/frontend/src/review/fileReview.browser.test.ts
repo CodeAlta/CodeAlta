@@ -369,6 +369,79 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       await until(`document.querySelector('#ask-form textarea[aria-label="Other answer"]').value === "Unlocked"`);
     });
 
+    await t.test("plain ask while busy queues answers, not_admitted restores draft with reason, and unconfirmed rows clear or dismiss", async () => {
+      // Discard leftover recovery drafts from the draft-cap subtest above so the form is unlocked.
+      while (await value<number>(`document.querySelectorAll(".ask-draft-recovery").length`) > 0) {
+        await clickOn(`document.querySelector('.ask-draft-recovery button[aria-label="Discard"]')`);
+        await until(`!![...document.querySelectorAll(".ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+        await clickOn(`[...document.querySelectorAll(".ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+        await frames();
+      }
+      const plainAskId = "77777777-7777-4777-8777-777777777777";
+      await evaluate(`${f}.state.setIdle(true);
+        const baseHandle = { ...${f}.waiting.head.handle, askId: "${plainAskId}", responseGeneration: "0" };
+        const plainQuestions = [{ title: "Deploy", question: "Where should it run?", description: null, allowMultiSelect: false, isOptional: false,
+          choices: [{ title: "Staging", description: null }, { title: "Production", description: null }], freeform: { title: "Notes", placeholder: "Details" } }];
+        ${f}.host.page = { status: "ok", hostEpoch: ${f}.host.page.hostEpoch, sessionId: ${f}.host.page.sessionId, hasMore: false, latest: null,
+          head: { handle: baseHandle, state: "pending", immediate: false, request: { questions: plainQuestions, review: null } } };
+        let attempts = 0;
+        ${f}.host.answerHandler = async (req) => {
+          attempts++;
+          if (attempts === 1) {
+            const disp = { actionId: req.action.actionId, handle: req.action.handle, status: "not_admitted", runId: null, reason: "busy" };
+            ${f}.host.page = { ...${f}.host.page, latest: disp, head: { ...${f}.host.page.head, handle: { ...req.action.handle, responseGeneration: "1" } } };
+            return { status: "ok", hostEpoch: req.expectedHostEpoch, disposition: disp };
+          }
+          if (attempts === 2) {
+            const disp = { actionId: req.action.actionId, handle: req.action.handle, status: "not_admitted", runId: null, reason: "capacity" };
+            ${f}.host.page = { ...${f}.host.page, latest: disp, head: { ...${f}.host.page.head, handle: { ...req.action.handle, responseGeneration: "2" } } };
+            return { status: "ok", hostEpoch: req.expectedHostEpoch, disposition: disp };
+          }
+          const disp = { actionId: req.action.actionId, handle: req.action.handle, status: "admitted", runId: "queue-1" };
+          ${f}.host.page = { ...${f}.host.page, latest: disp, head: null };
+          return { status: "ok", hostEpoch: req.expectedHostEpoch, disposition: disp };
+        };`);
+      await until(`document.querySelector("#ask-form .ask-question h4")?.textContent === "Where should it run?"`, undefined, 10_000);
+      // Discard the single recovery card created when the previous subtest's active draft was replaced.
+      while (await value<number>(`document.querySelectorAll(".ask-draft-recovery").length`) > 0) {
+        await clickOn(`document.querySelector('.ask-draft-recovery button[aria-label="Discard"]')`);
+        await until(`!![...document.querySelectorAll(".ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+        await clickOn(`[...document.querySelectorAll(".ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+        await frames();
+      }
+      await until(`!document.querySelector("#ask-form .ask-form-fields").disabled`);
+
+      // Select a choice and type freeform text while the session becomes busy: plain ask stays submittable as "Queue answer".
+      await clickOn(`document.querySelector('#ask-form .ask-choice input[value="1"]')`);
+      await clickOn(`document.querySelector('#ask-form textarea[aria-label="Notes"]')`);
+      await type("Keep canary first");
+      await until(`document.querySelector('#ask-form textarea[aria-label="Notes"]').value === "Keep canary first"`);
+      await evaluate(`${f}.state.setIdle(false)`);
+      await until(`document.querySelector("#ask-form .ask-answer")?.textContent?.includes("Queue answer") && !document.querySelector("#ask-form .ask-answer")?.disabled`);
+
+      // First submit returns not_admitted (reason: busy) and rotates responseGeneration 0 -> 1 while STILL busy:
+      // the form stays visible, selected choice AND typed text survive in-place, the reason is shown, and Dismiss removes the row.
+      await clickOn(`document.querySelector("#ask-form .ask-answer")`);
+      await until(`document.querySelector("#ask-timeline .ask-unsettled")?.textContent?.includes("the session is busy")`, undefined, 10_000);
+      await until(`!!document.querySelector("#ask-form .ask-form-fields") && !document.querySelector("#ask-form .ask-form-fields").disabled`, undefined, 10_000);
+      assert.equal(await value(`document.querySelector('#ask-form .ask-choice input[value="1"]')?.checked`), true, "choice preserved after not_admitted");
+      assert.equal(await value(`document.querySelector('#ask-form textarea[aria-label="Notes"]')?.value`), "Keep canary first", "freeform text preserved after not_admitted");
+      assert.equal(await value(`!!document.querySelector('#ask-timeline .ask-unsettled button[aria-label="Dismiss"]')`), true, "dismiss button rendered");
+      assert.equal(await value(`!![...document.querySelectorAll('#ask-timeline .ask-unsettled button')].find(b => b.textContent === "Check")`), false, "observed refusal hides redundant Check button");
+      await clickOn(`document.querySelector('#ask-timeline .ask-unsettled button[aria-label="Dismiss"]')`);
+      await until(`!document.querySelector("#ask-timeline .ask-unsettled")`, undefined, 10_000);
+
+      // Second submit returns not_admitted (reason: capacity) -> shows reason, preserves draft; third submit admits and auto-clears the row.
+      await clickOn(`document.querySelector("#ask-form .ask-answer")`);
+      await until(`document.querySelector("#ask-timeline .ask-unsettled")?.textContent?.includes("too many pending commands")`, undefined, 10_000);
+      await until(`!!document.querySelector("#ask-form .ask-form-fields") && !document.querySelector("#ask-form .ask-form-fields").disabled`, undefined, 10_000);
+      assert.equal(await value(`document.querySelector('#ask-form textarea[aria-label="Notes"]')?.value`), "Keep canary first", "freeform text preserved across second not_admitted");
+
+      await clickOn(`document.querySelector("#ask-form .ask-answer")`);
+      await until(`!document.querySelector("#ask-form .ask-form") && !document.querySelector("#ask-timeline .ask-unsettled")`, undefined, 10_000);
+      await evaluate(`${f}.host.answerHandler = undefined; ${f}.state.setIdle(true)`);
+    });
+
     await t.test("a worktree-only ignored plan is read from the request's checkout, without asking git for a diff", async () => {
       await evaluate(`${f}.state.show("worktree")`);
       await until(`!!document.querySelector("#worktree-file .markdown-content h1") || !!document.querySelector("#worktree-file .bp6-non-ideal-state")`);

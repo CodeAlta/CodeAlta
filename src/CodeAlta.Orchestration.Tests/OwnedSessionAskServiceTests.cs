@@ -128,7 +128,9 @@ public sealed class OwnedSessionAskServiceTests
             var old = owner.List("session").Head!.Handle;
             var pending = owner.AnswerAsync(new(Guid.NewGuid(), old, [new() { QuestionIndex = 0, FreeformText = "a" }]), default);
             answer = pending;
-            Assert.AreEqual("not_admitted", (await pending.WithinAsync(TestTime.Seconds(5))).Status);
+            var refused = await pending.WithinAsync(TestTime.Seconds(5));
+            Assert.AreEqual("not_admitted", refused.Status);
+            Assert.AreEqual("busy", refused.Reason);
             var fresh = owner.List("session").Head!.Handle;
             Assert.AreEqual(old.ResponseGeneration + 1, fresh.ResponseGeneration);
             var rejected = owner.CancelAsync(new(Guid.NewGuid(), old, []), default);
@@ -397,6 +399,60 @@ public sealed class OwnedSessionAskServiceTests
             receipt.Complete(new(OwnedSessionCommandOutcome.Cancelled));
             owner.CloseAdmission();
             await Join(owner, originals.ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task BusyAdmission_QueuesAnswerWhenEnqueueCallbackSucceeds_AndReportsReasonOtherwise()
+    {
+        OwnedTextSendRequest? queuedRequest = null;
+        var owner = new OwnedSessionAskService(
+            true,
+            static (_, _) => new(OwnedSessionCommandAdmissionKind.Busy),
+            request => { queuedRequest = request; return Task.FromResult<string?>("queue-ask-1"); });
+        var execution = await Produce(owner);
+        Task? answer = null;
+        try
+        {
+            var handle = owner.List("session").Head!.Handle;
+            var pending = owner.AnswerAsync(new(Guid.NewGuid(), handle, [new() { QuestionIndex = 0, FreeformText = "queued yes" }]), default);
+            answer = pending;
+            var result = await pending.WithinAsync(TestTime.Seconds(5));
+            Assert.AreEqual("admitted", result.Status);
+            Assert.AreEqual("queue-ask-1", result.RunId);
+            Assert.IsNull(result.Reason);
+            Assert.IsNotNull(queuedRequest);
+            Assert.AreEqual(AgentPromptProvenance.UserAnswer, queuedRequest.Provenance);
+            Assert.IsNull(owner.List("session").Head);
+        }
+        finally { execution.Close(); owner.CloseAdmission(); await Join(owner, answer ?? Task.CompletedTask); }
+
+        // Non-busy refusals (capacity, conflict, closed) never enqueue and report their exact reason.
+        foreach (var (kind, expectedReason) in new[]
+        {
+            (OwnedSessionCommandAdmissionKind.Capacity, "capacity"),
+            (OwnedSessionCommandAdmissionKind.Conflict, "conflict"),
+            (OwnedSessionCommandAdmissionKind.Closed, "closed"),
+        })
+        {
+            var enqueueCalled = false;
+            var refusedOwner = new OwnedSessionAskService(
+                true,
+                (_, _) => new(kind),
+                _ => { enqueueCalled = true; return Task.FromResult<string?>("queue-unexpected"); });
+            var refusedExecution = await Produce(refusedOwner);
+            Task? refusedWork = null;
+            try
+            {
+                var handle = refusedOwner.List("session").Head!.Handle;
+                var pending = refusedOwner.AnswerAsync(new(Guid.NewGuid(), handle, [new() { QuestionIndex = 0, FreeformText = "no" }]), default);
+                refusedWork = pending;
+                var result = await pending.WithinAsync(TestTime.Seconds(5));
+                Assert.AreEqual("not_admitted", result.Status);
+                Assert.AreEqual(expectedReason, result.Reason);
+                Assert.IsFalse(enqueueCalled, $"Enqueue must not be called for {kind}.");
+            }
+            finally { refusedExecution.Close(); refusedOwner.CloseAdmission(); await Join(refusedOwner, refusedWork ?? Task.CompletedTask); }
         }
     }
 

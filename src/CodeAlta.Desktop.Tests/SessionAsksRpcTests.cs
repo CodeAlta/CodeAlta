@@ -176,6 +176,45 @@ public sealed class SessionAsksRpcTests
     }
 
     [TestMethod]
+    public async Task NotAdmitted_PropagatesRefusalReasonOnWireAndObservation()
+    {
+        var owner = new OwnedSessionAskService(true, static (_, _) => new(OwnedSessionCommandAdmissionKind.Capacity));
+        var epoch = Guid.NewGuid().ToString("D");
+        var rpc = new SessionAsksService(owner, epoch);
+        var execution = owner.CreateExecution(Guid.NewGuid(), "session", default);
+        execution.Bind(Guid.NewGuid(), 1, new("fixture"));
+        await execution.StartedAsync(new("producer-run"), default);
+        using var json = JsonDocument.Parse("{\"args\":[\"ask\",\"--stdin\"],\"stdin\":\"{\\\"questions\\\":[{\\\"title\\\":\\\"Q\\\",\\\"question\\\":\\\"Go?\\\",\\\"freeform\\\":{}}]}\"}");
+        Assert.IsTrue((await execution.Tool.Handler(new(new("fixture"), "session", "call", "alta", json.RootElement.Clone()), default)).Success);
+        execution.Close();
+
+        var originals = new List<Task>();
+        Exception? primary = null;
+        try
+        {
+            var head = owner.List("session").Head!;
+            var actionId = Guid.NewGuid();
+            var wireHandle = SessionAsksService.ToWire(head.Handle);
+            var answerTask = rpc.AnswerAsync(new(epoch, new(actionId, wireHandle, [new() { QuestionIndex = 0, FreeformText = "yes" }])), default);
+            originals.Add(answerTask);
+            var answer = await answerTask.WithinAsync(TestTime.Seconds(5));
+            Assert.AreEqual("ok", answer.Status);
+            Assert.IsNotNull(answer.Disposition);
+            Assert.AreEqual("not_admitted", answer.Disposition.Status);
+            Assert.AreEqual("capacity", answer.Disposition.Reason);
+
+            var observedTask = rpc.ObserveAsync(new(epoch, actionId, wireHandle), default);
+            originals.Add(observedTask);
+            var observed = await observedTask.WithinAsync(TestTime.Seconds(5));
+            Assert.AreEqual("ok", observed.Status);
+            Assert.AreEqual("not_admitted", observed.Disposition?.Status);
+            Assert.AreEqual("capacity", observed.Disposition?.Reason);
+        }
+        catch (Exception ex) { primary = ex; throw; }
+        finally { rpc.CloseAdmission(); owner.CloseAdmission(); await Join(owner, originals, primary); }
+    }
+
+    [TestMethod]
     public void GeneratedInboundHandles_RejectWrongJsonGenerationTypes()
     {
         var epoch = Guid.NewGuid().ToString("D");

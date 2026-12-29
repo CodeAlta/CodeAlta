@@ -1,6 +1,7 @@
 using CodeAlta.Agent;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Runtime.Prompts;
+using XenoAtom.Logging;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -11,6 +12,7 @@ public sealed class OwnedSessionAskService
     private readonly AltaAskService _immediateQueue = new(); // Live mid-turn asks (scripts, ACP elicitation): always surface ahead of deferred asks.
     private readonly AltaAskService _queue = new(); // Private: no external QueueChanged observers or direct mutations.
     private readonly Func<OwnedTextSendRequest, OwnedAskSubmission, OwnedSessionCommandAdmission> _send;
+    private readonly Func<OwnedTextSendRequest, Task<string?>>? _enqueue;
     private readonly Dictionary<string, Ask> _asks = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, ActionWork> _actions = [];
     // The settled actions, the oldest first: only the newest are kept, so that a long run of the host never
@@ -21,8 +23,9 @@ public sealed class OwnedSessionAskService
     private readonly List<OwnedSessionAskExecution> _executions = [];
     private bool _closed;
 
-    internal OwnedSessionAskService(bool enabled, Func<OwnedTextSendRequest, OwnedAskSubmission, OwnedSessionCommandAdmission> send)
-    { Enabled = enabled; _send = send; }
+    internal OwnedSessionAskService(bool enabled, Func<OwnedTextSendRequest, OwnedAskSubmission, OwnedSessionCommandAdmission> send,
+        Func<OwnedTextSendRequest, Task<string?>>? enqueue = null)
+    { Enabled = enabled; _send = send; _enqueue = enqueue; }
 
     /// <summary>Gets whether this host explicitly enabled restricted asks.</summary>
     public bool Enabled { get; }
@@ -328,6 +331,7 @@ public sealed class OwnedSessionAskService
         await work.Launch.Task.ConfigureAwait(false);
         string status;
         string? runId = null;
+        string? reason = null;
         try
         {
             if (work.Cancel) status = work.Queue.TryCancelResponse(work.Handle).Accepted ? "cancelled" : "rejected";
@@ -344,12 +348,13 @@ public sealed class OwnedSessionAskService
                     SessionPromptResponseAdmission.DefinitelyNotAdmittedByThisRoute => "not_admitted",
                     _ => "indeterminate",
                 };
+                if (status == "not_admitted") reason = result.DispatchResult?.Diagnostic;
             }
         }
         catch (Exception) { status = "indeterminate"; }
         lock (_gate)
         {
-            work.Disposition = new(work.Request.ActionId, work.Request.Handle, status, runId);
+            work.Disposition = new(work.Request.ActionId, work.Request.Handle, status, runId, reason);
             // A delivered or cancelled ask is no longer pending: it is forgotten, and its action is kept a while
             // for the page that observes it.
             // The actions of an ask still pending are all kept: a repeat of one gets its outcome.
@@ -384,12 +389,31 @@ public sealed class OwnedSessionAskService
         try
         {
             // The answer of a review request is the round of the user's review; any other is the user's answer.
-            var admission = _send(new(work.Request.ActionId.ToString("D"), work.Request.Handle.SessionId, work.Text)
+            var sendRequest = new OwnedTextSendRequest(work.Request.ActionId.ToString("D"), work.Request.Handle.SessionId, work.Text)
             {
                 Provenance = work.Request.Review is null ? AgentPromptProvenance.UserAnswer : AgentPromptProvenance.UserReview,
-            }, context);
+            };
+            var admission = _send(sendRequest, context);
             if (admission.Kind != OwnedSessionCommandAdmissionKind.Accepted || admission.Receipt is null)
-                return SessionPromptResponseResult.NotAdmitted();
+            {
+                // A session busy with another turn (for example a coordinator prompted by child sessions or reminders)
+                // queues the user's answer durably so it runs as soon as the current turn ends.
+                if (admission.Kind == OwnedSessionCommandAdmissionKind.Busy && _enqueue is not null)
+                {
+                    var queuedId = await _enqueue(sendRequest).ConfigureAwait(false);
+                    if (OwnedSessionAskTool.Identity(queuedId))
+                        return SessionPromptResponseResult.Admitted(queuedId!);
+                }
+
+                var reason = AdmissionReason(admission.Kind);
+                if (LogManager.IsInitialized)
+                {
+                    LogManager.GetLogger("CodeAlta.Asks").Warn(
+                        $"Ask answer for session '{work.Request.Handle.SessionId}' (ask '{work.Request.Handle.AskId}', action '{work.Request.ActionId}') was not admitted: {reason}.");
+                }
+
+                return SessionPromptResponseResult.NotAdmitted(reason);
+            }
             work.Receipt = admission.Receipt;
             // The session has the answer once the run that carries it starts, and that run can last minutes: the
             // answer is settled then. A send that ends without starting it settles at its end, as before.
@@ -398,6 +422,17 @@ public sealed class OwnedSessionAskService
         catch (Exception) { /* Retain positive return evidence even when later cleanup/publication fails. */ }
         return context.PositiveRunId is { } run ? SessionPromptResponseResult.Admitted(run) : SessionPromptResponseResult.Indeterminate();
     }
+
+    private static string AdmissionReason(OwnedSessionCommandAdmissionKind kind) => kind switch
+    {
+        OwnedSessionCommandAdmissionKind.Busy => "busy",
+        OwnedSessionCommandAdmissionKind.Capacity => "capacity",
+        OwnedSessionCommandAdmissionKind.Closed => "closed",
+        OwnedSessionCommandAdmissionKind.Conflict => "conflict",
+        OwnedSessionCommandAdmissionKind.Expired => "expired",
+        OwnedSessionCommandAdmissionKind.UnknownTarget => "unknown_target",
+        _ => kind.ToString().ToLowerInvariant(),
+    };
 
     /// <summary>Closes producers and actions before command cancellation; never waits for answer dispatch.</summary>
     public void CloseAdmission()

@@ -121,8 +121,8 @@ test("a list read that ends after the answer's reply does not take its admission
 
 test("only a failed or unknown outcome of a settled action is unconfirmed", () => {
   const view = (transport: "pending" | "settled" | "uncertain", result: string | null, observed: string | null = null) => ({ transport,
-    result: result === null ? null : { actionId: epoch, handle, status: result, runId: result === "admitted" ? "run" : null },
-    observed: observed === null ? null : { actionId: epoch, handle, status: observed, runId: observed === "admitted" ? "run" : null } });
+    result: result === null ? null : { actionId: epoch, handle, status: result, runId: result === "admitted" ? "run" : null, reason: null },
+    observed: observed === null ? null : { actionId: epoch, handle, status: observed, runId: observed === "admitted" ? "run" : null, reason: null } });
   assert.equal(askActionUnconfirmed(view("pending", null)), false);
   assert.equal(askActionUnconfirmed(view("settled", "admitted")), false);
   assert.equal(askActionUnconfirmed(view("settled", "cancelled")), false);
@@ -350,6 +350,53 @@ test("retained and wire handles project scalars without retaining unknown nested
   assert.ok(Object.isFrozen(page.head!.handle));
   assert.ok(Object.isFrozen(page.latest!.handle));
   assert.ok(Object.isFrozen(action.action.handle));
+});
+
+test("refusal reason is parsed, dismiss hides rows while keeping action safety, and later settlement clears superseded rows", async () => {
+  const firstId = epoch;
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  const thirdId = "33333333-3333-4333-8333-333333333333";
+  let attempt = 0;
+  const owner = createAskActions(async request => {
+    attempt++;
+    if (attempt === 1) {
+      return { status: "ok", hostEpoch: epoch, disposition: { actionId: request.action.actionId, handle: request.action.handle, status: "not_admitted", runId: null, reason: "busy" } };
+    }
+    if (attempt === 2) {
+      return { status: "ok", hostEpoch: epoch, disposition: { actionId: request.action.actionId, handle: request.action.handle, status: "not_admitted", runId: null, reason: "capacity" } };
+    }
+    return { status: "ok", hostEpoch: epoch, disposition: { actionId: request.action.actionId, handle: request.action.handle, status: "admitted", runId: "run-ok" } };
+  }, async () => { throw new Error("No cancel expected"); });
+
+  const gen0 = captureAskAction(epoch, handle, [{ questionIndex: 0, freeformText: "yes" }], firstId);
+  const w1 = owner.submit("answer", gen0, () => true);
+  await join(w1, owner);
+  assert.equal(owner.get(firstId)?.result?.reason, "busy");
+  assert.equal(askActionUnconfirmed(owner.get(firstId)!), true);
+
+  // Manual dismiss hides the banner while preserving blocked() invariants.
+  owner.dismiss(firstId);
+  assert.equal(askActionUnconfirmed(owner.get(firstId)!), false);
+  const handle1 = { ...handle, responseGeneration: "1" };
+  assert.equal(owner.blocked(handle1), true, "dismissing does not bypass observation requirement");
+  owner.observe(firstId, { actionId: firstId, handle, status: "not_admitted", runId: null, reason: "busy" });
+  assert.equal(owner.blocked(handle1), false);
+
+  // A second refusal stays unconfirmed until a later answer for the same ask settles as admitted.
+  const gen1 = captureAskAction(epoch, handle1, [{ questionIndex: 0, freeformText: "yes" }], secondId);
+  const w2 = owner.submit("answer", gen1, () => true);
+  await join(w2, owner);
+  assert.equal(owner.get(secondId)?.result?.reason, "capacity");
+  assert.equal(askActionUnconfirmed(owner.get(secondId)!), true);
+  owner.observe(secondId, { actionId: secondId, handle: handle1, status: "not_admitted", runId: null, reason: "capacity" });
+
+  const handle2 = { ...handle, responseGeneration: "2" };
+  const gen2 = captureAskAction(epoch, handle2, [{ questionIndex: 0, freeformText: "yes" }], thirdId);
+  const w3 = owner.submit("answer", gen2, () => true);
+  await join(w3, owner);
+  assert.equal(owner.get(thirdId)?.result?.status, "admitted");
+  assert.equal(owner.get(thirdId)?.result?.reason, null);
+  assert.equal(askActionUnconfirmed(owner.get(secondId)!), false, "superseded refusal is auto-cleared once ask is admitted");
 });
 
 test("generation wire strings preserve canonical boundaries without numeric coercion", () => {

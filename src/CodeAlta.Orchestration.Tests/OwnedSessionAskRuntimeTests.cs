@@ -18,6 +18,10 @@ public sealed class OwnedSessionAskRuntimeTests
         => RealFixture.Run();
 
     [TestMethod]
+    public Task BusySession_QueuesAskAnswerAndDeliversWhenActiveRunEnds()
+        => RealFixture.RunBusyQueue();
+
+    [TestMethod]
     public async Task Compose_PreservesAllOptionsAndClosesBothAfterStartFailure()
     {
         var owner = new OwnedSessionAskService(true, static (_, _) => throw new AssertFailedException("No dispatch."));
@@ -138,11 +142,18 @@ public sealed class OwnedSessionAskRuntimeTests
         private Task Keep(Task value) { lock (_originals) _originals.Add(value); return value; }
         private Task<T> Keep<T>(Task<T> value) { Keep((Task)value); return value; }
 
-        internal static async Task Run()
+        internal static Task Run()
+            => ExecuteAsync(static fixture => fixture.RunPrimaryScenarioAsync());
+
+        internal static Task RunBusyQueue()
+            => ExecuteAsync(static fixture => fixture.RunBusyQueueScenarioAsync(), askOnSecondSend: false);
+
+        private static async Task ExecuteAsync(Func<RealFixture, Task> scenario, bool askOnSecondSend = true)
         {
             var fixture = new RealFixture();
+            fixture._provider.AskOnSecondSend = askOnSecondSend;
             var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            fixture._lifetime = fixture.RunOwned(launch.Task);
+            fixture._lifetime = fixture.RunOwned(launch.Task, scenario);
             launch.TrySetResult();
             var observation = fixture._lifetime.WithinAsync(TestTime.Seconds(30));
             try { await observation; }
@@ -156,7 +167,7 @@ public sealed class OwnedSessionAskRuntimeTests
             finally { fixture._provider.ReleaseAnswer.TrySetResult(); }
         }
 
-        private async Task RunOwned(Task launch)
+        private async Task RunOwned(Task launch, Func<RealFixture, Task> scenario)
         {
             await launch;
             try
@@ -195,43 +206,7 @@ public sealed class OwnedSessionAskRuntimeTests
                     EnableOwnedAsks = true, ConfigureModelProviders = registry => registry.RegisterOrReplace(_provider.Descriptor, () => new Runtime(_provider)),
                 }, CancellationToken.None));
                 if (_closing) return; // A timed-out setup still owns and closes a late host.
-                var send = _host.Commands.AdmitSend(new("initial", "session", "ask"));
-                Assert.IsNotNull(send.Receipt);
-                await Keep(send.Receipt.Completion);
-                var head = _host.Commands.Asks.List("session").Head;
-                Assert.IsNotNull(head);
-                // The session is one that waits for the user, for a summary of every session.
-                CollectionAssert.AreEqual(new[] { "session" }, _host.Commands.Asks.ListWaitingSessions().ToArray());
-                var action = new OwnedAskAction(Guid.NewGuid(), head.Handle, [new() { QuestionIndex = 0, FreeformText = "yes" }]);
-                var answer = Keep(_host.Commands.Asks.AnswerAsync(action, default));
-                await Keep(_provider.AnswerEntered.Task);
-                Assert.AreEqual(head.Handle.AskId, _provider.AnswerOptions!.AskId);
-                // The run that carries the answer has started and goes on: the answer is admitted all the same,
-                // where it was "submitting" until that run ended (a page waits 8 seconds for it).
-                Assert.AreEqual("admitted", (await Keep(answer.WithinAsync(TestTime.Seconds(10)))).Status);
-                Assert.IsFalse(_provider.ReleaseAnswer.Task.IsCompleted);
-                Assert.AreEqual("fake-2", _host.Commands.Asks.Observe(action.ActionId, head.Handle)!.RunId);
-                var formatted = AltaAskAnswerMarkdownFormatter.Format(head.Request, action.Answers);
-                Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict,
-                    _host.Commands.AdmitSend(new(action.ActionId.ToString("D"), "session", formatted)).Kind);
-                Assert.AreEqual(1, _provider.Attachments);
-                Assert.IsFalse((await Keep(_provider.FirstTool!.Handler(OwnedSessionAskServiceTests.Invocation(), default))).Success);
-                // The run of the answer asked again: that ask is the head now.
-                var next = _host.Commands.Asks.List("session").Head!;
-                Assert.AreNotEqual(head.Handle.AskId, next.Handle.AskId);
-                _provider.ReleaseAnswer.TrySetResult();
-                // Reverse collision: a public send reserves the exact key and text before the ask action. The send of the
-                // answer leaves the session once its released run has returned.
-                var second = new OwnedAskAction(Guid.NewGuid(), next.Handle, [new() { QuestionIndex = 0, FreeformText = "next" }]);
-                var nextText = AltaAskAnswerMarkdownFormatter.Format(next.Request, second.Answers);
-                var deadline = DateTimeOffset.UtcNow + TestTime.Seconds(10);
-                OwnedSessionCommandAdmission plain;
-                while ((plain = _host.Commands.AdmitSend(new(second.ActionId.ToString("D"), "session", nextText))).Kind == OwnedSessionCommandAdmissionKind.Busy
-                    && DateTimeOffset.UtcNow < deadline)
-                    await Keep(Task.Delay(10));
-                Assert.IsNotNull(plain.Receipt);
-                await Keep(plain.Receipt.Completion);
-                Assert.AreEqual("not_admitted", (await Keep(_host.Commands.Asks.AnswerAsync(second, default))).Status);
+                await scenario(this);
             }
             finally
             {
@@ -242,17 +217,95 @@ public sealed class OwnedSessionAskRuntimeTests
                 // All task-owned roots are deliberately retained, including on success.
             }
         }
+
+        private async Task RunPrimaryScenarioAsync()
+        {
+            var host = _host!;
+            var send = host.Commands.AdmitSend(new("initial", "session", "ask"));
+            Assert.IsNotNull(send.Receipt);
+            await Keep(send.Receipt.Completion);
+            var head = host.Commands.Asks.List("session").Head;
+            Assert.IsNotNull(head);
+            // The session is one that waits for the user, for a summary of every session.
+            CollectionAssert.AreEqual(new[] { "session" }, host.Commands.Asks.ListWaitingSessions().ToArray());
+            var action = new OwnedAskAction(Guid.NewGuid(), head.Handle, [new() { QuestionIndex = 0, FreeformText = "yes" }]);
+            var answer = Keep(host.Commands.Asks.AnswerAsync(action, default));
+            await Keep(_provider.AnswerEntered.Task);
+            Assert.AreEqual(head.Handle.AskId, _provider.AnswerOptions!.AskId);
+            // The run that carries the answer has started and goes on: the answer is admitted all the same,
+            // where it was "submitting" until that run ended (a page waits 8 seconds for it).
+            Assert.AreEqual("admitted", (await Keep(answer.WithinAsync(TestTime.Seconds(10)))).Status);
+            Assert.IsFalse(_provider.ReleaseAnswer.Task.IsCompleted);
+            Assert.AreEqual("fake-2", host.Commands.Asks.Observe(action.ActionId, head.Handle)!.RunId);
+            var formatted = AltaAskAnswerMarkdownFormatter.Format(head.Request, action.Answers);
+            Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict,
+                host.Commands.AdmitSend(new(action.ActionId.ToString("D"), "session", formatted)).Kind);
+            Assert.AreEqual(1, _provider.Attachments);
+            Assert.IsFalse((await Keep(_provider.FirstTool!.Handler(OwnedSessionAskServiceTests.Invocation(), default))).Success);
+            // The run of the answer asked again: that ask is the head now.
+            var next = host.Commands.Asks.List("session").Head!;
+            Assert.AreNotEqual(head.Handle.AskId, next.Handle.AskId);
+            _provider.ReleaseAnswer.TrySetResult();
+            // Reverse collision: a public send reserves the exact key and text before the ask action. The send of the
+            // answer leaves the session once its released run has returned.
+            var second = new OwnedAskAction(Guid.NewGuid(), next.Handle, [new() { QuestionIndex = 0, FreeformText = "next" }]);
+            var nextText = AltaAskAnswerMarkdownFormatter.Format(next.Request, second.Answers);
+            var deadline = DateTimeOffset.UtcNow + TestTime.Seconds(10);
+            OwnedSessionCommandAdmission plain;
+            while ((plain = host.Commands.AdmitSend(new(second.ActionId.ToString("D"), "session", nextText))).Kind == OwnedSessionCommandAdmissionKind.Busy
+                && DateTimeOffset.UtcNow < deadline)
+                await Keep(Task.Delay(10));
+            Assert.IsNotNull(plain.Receipt);
+            await Keep(plain.Receipt.Completion);
+            Assert.AreEqual("not_admitted", (await Keep(host.Commands.Asks.AnswerAsync(second, default))).Status);
+        }
+
+        private async Task RunBusyQueueScenarioAsync()
+        {
+            var host = _host!;
+            var send = host.Commands.AdmitSend(new("initial", "session", "ask"));
+            Assert.IsNotNull(send.Receipt);
+            await Keep(send.Receipt.Completion);
+            var head = host.Commands.Asks.List("session").Head;
+            Assert.IsNotNull(head);
+
+            // Start an active turn on the session (e.g. a sub-agent/job prompt) while the ask is still pending.
+            var busySend = host.Commands.AdmitSend(new("bg-work", "session", "background work"));
+            Assert.IsNotNull(busySend.Receipt);
+            await Keep(_provider.AnswerEntered.Task.WithinAsync(TestTime.Seconds(10)));
+
+            // Answering the ask while busy queues it durably instead of returning not_admitted.
+            var action = new OwnedAskAction(Guid.NewGuid(), head.Handle, [new() { QuestionIndex = 0, FreeformText = "queued answer" }]);
+            var disposition = await Keep(host.Commands.Asks.AnswerAsync(action, default).WithinAsync(TestTime.Seconds(10)));
+            Assert.AreEqual("admitted", disposition.Status);
+            Assert.IsNull(disposition.Reason);
+            Assert.IsNotNull(disposition.RunId);
+            StringAssert.StartsWith(disposition.RunId, "queue-");
+            Assert.IsNull(host.Commands.Asks.List("session").Head);
+
+            // Once the active turn finishes, the queued answer drains with UserAnswer provenance and the formatted text.
+            _provider.ReleaseAnswer.TrySetResult();
+            await Keep(busySend.Receipt.Completion.WithinAsync(TestTime.Seconds(10)));
+            await Keep(_provider.ThirdEntered.Task.WithinAsync(TestTime.Seconds(10)));
+            Assert.IsNotNull(_provider.ThirdOptions);
+            Assert.AreEqual(AgentPromptProvenance.UserAnswer, _provider.ThirdOptions.Provenance);
+            var thirdText = string.Join("\n", _provider.ThirdOptions.Input.Items.OfType<AgentInputItem.Text>().Select(static item => item.Value));
+            StringAssert.Contains(thirdText, "queued answer");
+        }
     }
 
     private sealed class Provider
     {
         internal ModelProviderDescriptor Descriptor { get; } = new(new("fixture"), "Inert ask fixture") { DefaultModelId = "fixture-model" };
+        internal bool AskOnSecondSend = true;
         internal int Sends;
         internal int Attachments;
         internal AgentToolDefinition? FirstTool;
         internal AgentSendOptions? AnswerOptions;
+        internal AgentSendOptions? ThirdOptions;
         internal TaskCompletionSource AnswerEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseAnswer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ThirdEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private sealed class Runtime(Provider owner) : IModelProviderSessionRuntime
     {
@@ -269,12 +322,32 @@ public sealed class OwnedSessionAskRuntimeTests
     }
     private sealed class Session(Provider owner, string sessionId, string? workingDirectory) : IAgentSession
     {
+        private readonly Lock _gate = new();
+        private readonly List<Action<AgentEvent>> _handlers = [];
+
         public ModelProviderId ProviderId => owner.Descriptor.ProviderId;
         public string SessionId => sessionId;
         public string? WorkspacePath => workingDirectory;
         public async IAsyncEnumerable<AgentEvent> StreamEventsAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
         { await Task.CompletedTask; yield break; }
-        public IDisposable Subscribe(Action<AgentEvent> handler) => new Subscription();
+        public IDisposable Subscribe(Action<AgentEvent> handler)
+        {
+            lock (_gate) _handlers.Add(handler);
+            return new Subscription(this, handler);
+        }
+
+        private void Unsubscribe(Action<AgentEvent> handler)
+        {
+            lock (_gate) _handlers.Remove(handler);
+        }
+
+        private void Publish(AgentEvent @event)
+        {
+            Action<AgentEvent>[] snapshot;
+            lock (_gate) snapshot = [.. _handlers];
+            foreach (var handler in snapshot) handler(@event);
+        }
+
         public async Task<AgentRunId> SendAsync(AgentSendOptions options, CancellationToken cancellationToken = default)
         {
             var send = ++owner.Sends;
@@ -284,22 +357,35 @@ public sealed class OwnedSessionAskRuntimeTests
                 if (options.RunLifecycle is not null) await options.RunLifecycle.StartedAsync(run, cancellationToken);
                 var tool = options.AdditionalTools!.Single();
                 if (send == 1) owner.FirstTool = tool;
-                Assert.IsTrue((await tool.Handler(OwnedSessionAskServiceTests.Invocation(), cancellationToken)).Success);
+                if (send == 1 || (send == 2 && owner.AskOnSecondSend))
+                    Assert.IsTrue((await tool.Handler(OwnedSessionAskServiceTests.Invocation(), cancellationToken)).Success);
                 if (send == 2)
                 {
                     owner.AnswerOptions = options; owner.AnswerEntered.TrySetResult();
                     await owner.ReleaseAnswer.Task;
                 }
+                else if (send == 3)
+                {
+                    owner.ThirdOptions = options; owner.ThirdEntered.TrySetResult();
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 return run;
             }
-            finally { if (options.RunLifecycle is not null) await options.RunLifecycle.ClosingAsync(run); }
+            finally
+            {
+                Publish(new AgentSessionUpdateEvent(ProviderId, sessionId, DateTimeOffset.UtcNow, run, AgentSessionUpdateKind.Idle, "idle"));
+                if (options.RunLifecycle is not null) await options.RunLifecycle.ClosingAsync(run);
+            }
         }
         public Task AbortAsync(CancellationToken cancellationToken = default) { owner.ReleaseAnswer.TrySetResult(); return Task.CompletedTask; }
         public Task<AgentRunId> SteerAsync(AgentSteerOptions options, CancellationToken cancellationToken = default) => throw new AssertFailedException("No steer.");
         public Task CompactAsync(CancellationToken cancellationToken = default) => throw new AssertFailedException("No compact.");
         public Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AgentEvent>>([]);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private sealed class Subscription(Session session, Action<AgentEvent> handler) : IDisposable
+        {
+            public void Dispose() => session.Unsubscribe(handler);
+        }
     }
-    private sealed class Subscription : IDisposable { public void Dispose() { } }
 }

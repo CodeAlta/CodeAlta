@@ -25,6 +25,13 @@ type Notice = "refresh" | "pending" | "empty" | "failed" | "invalid";
 const notices = Object.freeze({
   invalid: "The answer is invalid or exceeds the 8,192-character aggregate limit.",
 } satisfies Partial<Record<Notice, MessageKey>>);
+const refusalReasons: Readonly<Partial<Record<string, MessageKey>>> = Object.freeze({
+  busy: "the session is busy",
+  capacity: "too many pending commands",
+  closed: "the host is closing",
+  conflict: "conflicting request",
+  expired: "request expired",
+});
 
 /**
  * What an open ask takes over in its session: nothing, the prompt (questions), or the prompt and the timeline (a file to
@@ -62,6 +69,18 @@ const maximumDrafts = 8;
 // not only askId: the same ID can describe a changed question or a later response generation.
 function draftSource(epoch: string, sessionId: string, head: NonNullable<AskPage["head"]>): string {
   return JSON.stringify([epoch, sessionId, askWireHandle(head.handle), head.request.review, head.request.questions]);
+}
+
+// Whether two handles identify the same pending ask regardless of response generation (which increments after not_admitted).
+function sameAsk(first: AskHandle, second: AskHandle): boolean {
+  return first.operationId === second.operationId && first.runtimeInstanceId === second.runtimeInstanceId
+    && first.attachmentGeneration === second.attachmentGeneration && first.providerId === second.providerId
+    && first.sessionId === second.sessionId && first.runId === second.runId && first.askId === second.askId;
+}
+
+function sameAskContent(draft: Draft, head: NonNullable<AskPage["head"]>): boolean {
+  return sameAsk(draft.handle, head.handle)
+    && JSON.stringify([draft.review, draft.questions]) === JSON.stringify([head.request.review, head.request.questions]);
 }
 
 // Whether two review requests ask for the same file or changes.
@@ -158,8 +177,17 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         for (const d of current) {
           if (d.detached || d.epoch !== epoch || d.sessionId !== sessionId || d.source === source) { nextDrafts.push(d); continue; }
           const asked = next.head;
+          // While the current ask is submitting on the host, keep its draft attached until the outcome is known.
+          if (asked?.state === "submitting" && sameAsk(d.handle, asked.handle)) { nextDrafts.push(d); continue; }
+          // The host already admitted this ask: discard its draft immediately without flashing a recovery card.
+          if (next.latest?.status === "admitted" && sameAsk(d.handle, next.latest.handle)) continue;
           // A question of a script goes before the ask that waits, which comes back after it.
           if (asked?.immediate) { nextDrafts.push(d); continue; }
+          // The same ask returned pending with a rotated response generation (for example after not_admitted): keep the draft in place.
+          if (source && asked && sameAskContent(d, asked)) {
+            nextDrafts.push({ ...d, source, handle: asked.handle });
+            continue;
+          }
           if (!source || !asked || !(d.overall || d.verdict || d.verdictAgain) || !sameReview(d.review, asked.request.review)) {
             nextDrafts.push(...setAside(d));
             continue;
@@ -215,15 +243,18 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const reviewCounts = threadCounts(reviewed.threads);
   const verdict: ReviewVerdict | null = active?.verdict ?? (active?.verdictAgain ? null : defaultVerdict(reviewCounts.draft + reviewCounts.open));
   // An ask is presented once the run that asked has ended, and stays until it is answered, cancelled or replaced.
+  // Key presentation by ask identity (without responseGeneration) so a not_admitted rotation keeps the ask open while busy.
+  const presentKey = head ? JSON.stringify([epoch, sessionId, head.handle.runtimeInstanceId, head.handle.attachmentGeneration, head.handle.askId]) : null;
   const presentable = !!head && head.state === "pending" && !!source && !actions.blocked(head.handle);
   useEffect(() => {
-    if (presentable && source !== presented) { if (idle) setPresented(source); }
-    else if (!presentable && presented !== null) setPresented(null);
-  }, [presentable, source, presented, idle]);
+    if (presentable && presentKey && presentKey !== presented) { if (idle) setPresented(presentKey); }
+    else if (!presentKey && presented !== null) setPresented(null);
+    else if (presentKey && presented !== null && presentKey !== presented && !head?.immediate && !idle) setPresented(null);
+  }, [presentable, presentKey, presented, head?.immediate, idle]);
   // Without a place for the questions (a host that gives none) they are shown where this panel is. So is a question of a
   // script while the turn that waits for it runs: it is shown at once, and the prompt stays, with its Stop.
   const inPlace = askInPlace(formSlot !== undefined, head?.immediate === true, idle);
-  const asking = presentable && (inPlace || (presented === source && !!formSlot));
+  const asking = presentable && (inPlace || (presented === presentKey && !!formSlot));
   const reviewing = asking && !!file && !!fileSlot;
   const conversation = reviewing && conversationOf === source;
   const reviewFileKey = reviewing && file ? reviewFileKeyOf(epoch, sessionId, reviewScope?.projectId ?? null, reviewScope?.checkout ?? null, file.path) : null;
@@ -236,8 +267,10 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     }
     preservedFile = entry.preserved;
   }
-  // A run started while the ask waits, by a prompt or by a job that ended: an answer is another prompt, after it.
+  // A run started while the ask waits, by a prompt or by a job that ended: a review waits for the agent to finish
+  // (it may be editing the reviewed file), while a plain ask can be queued immediately for the end of the turn.
   const busy = !inPlace && !idle;
+  const reviewBusy = busy && !!requested;
   // That run may have changed the file under review.
   const wasIdle = useRef(idle);
   useEffect(() => {
@@ -272,12 +305,12 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     });
     return () => cancelAnimationFrame(frame);
   }, [shown, source]);
-  const seen = visited?.source === source ? visited.indexes : new Set<number>();
+  const seen = visited?.source === presentKey ? visited.indexes : new Set<number>();
   useEffect(() => {
-    if (!asking || !source) return;
-    setVisited(current => current?.source === source && current.indexes.has(questionIndex) ? current
-      : { source, indexes: new Set([...(current?.source === source ? current.indexes : []), questionIndex]) });
-  }, [asking, source, questionIndex]);
+    if (!asking || !presentKey) return;
+    setVisited(current => current?.source === presentKey && current.indexes.has(questionIndex) ? current
+      : { source: presentKey, indexes: new Set([...(current?.source === presentKey ? current.indexes : []), questionIndex]) });
+  }, [asking, presentKey, questionIndex]);
   useEffect(() => { setConfirmation(null); }, [source]);
   const showFile = () => { flushSync(() => setConversationOf(null)); review.current?.focus(); };
   // "Go to Ask File" (Ctrl+G Ctrl+E) reaches the file through the card, which shows while the file does not.
@@ -325,7 +358,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const reviewSendable = !requested || !!verdict && canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
   const sendable = reviewSendable && head?.request.questions.every(answered);
   const submit = (kind: "answer" | "cancel") => {
-    if ((kind === "answer" && (!sendable || busy)) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
+    if ((kind === "answer" && (!sendable || reviewBusy)) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
       || draftSource(epoch, sessionId, head) !== source) return;
     try {
       const answers = kind === "cancel" ? [] : head.request.questions.map((item, index) => ({
@@ -335,15 +368,32 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       }));
       const reviewAnswer = kind === "answer" && head.request.review && verdict ? { verdict, overall: active?.overall || null } : null;
       const original = captureAskAction(epoch, head.handle, answers, crypto.randomUUID(), reviewAnswer);
-      void actions.submit(kind, original, () => capability.canSubmit({ expectedEpoch: epoch }),
+      const submittedDraftId = active?.id;
+      const submittedReviewKey = reviewFileKey;
+      const work = actions.submit(kind, original, () => capability.canSubmit({ expectedEpoch: epoch }),
         () => { capability.observe({ status: "stale_epoch", epoch }); });
-      // Only a captured owner entry owns a submitted answer. A cancelled ask retains its unsent
-      // local text as read-only recovery; neither path acknowledges or removes the owner entry.
-      if (actions.get(original.action.actionId)) {
-        if (reviewFileKey) fileReviewCache.current.delete(reviewFileKey);
-        setDrafts(current => kind === "answer"
-          ? current.filter(d => d.id !== active?.id) : current.flatMap(d => d.id === active?.id ? setAside(d) : [d]));
-      }
+      // Retain the draft until the action settles so a refusal (such as not_admitted) restores the user's answer
+      // instead of discarding it before the outcome is known.
+      if (!actions.get(original.action.actionId)) return;
+      void work.then(() => {
+        const entry = actions.get(original.action.actionId);
+        const status = (entry?.observed ?? entry?.result)?.status;
+        if (kind === "answer") {
+          if (status === "admitted") {
+            if (submittedReviewKey) fileReviewCache.current.delete(submittedReviewKey);
+            if (submittedDraftId !== undefined) setDrafts(current => current.filter(d => d.id !== submittedDraftId));
+          } else if (status === "not_admitted") {
+            refresh();
+          } else if (submittedDraftId !== undefined) {
+            setDrafts(current => current.flatMap(d => d.id === submittedDraftId ? setAside(d) : [d]));
+          }
+        } else {
+          if (status === "cancelled" && submittedReviewKey) fileReviewCache.current.delete(submittedReviewKey);
+          if (submittedDraftId !== undefined && status !== "not_admitted") {
+            setDrafts(current => current.flatMap(d => d.id === submittedDraftId ? setAside(d) : [d]));
+          }
+        }
+      });
     } catch { setNotice("invalid"); }
   };
   // Submit advances before it submits: every question is shown once before the answer leaves.
@@ -351,7 +401,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     if (blocked || !head) return;
     const step = submitStep(seen, questionIndex, count);
     if (step.kind === "show") { show(step.index, origin); return; }
-    if (!sendable || busy) return;
+    if (!sendable || reviewBusy) return;
     if (reviewing && review.current?.dirty()) setConfirmation("submitUnsaved"); else submit("answer");
   };
   const requestCancel = () => { if (!blocked && !reading && pageUsable) setConfirmation(reviewing && review.current?.dirty() ? "cancelUnsaved" : "cancel"); };
@@ -499,7 +549,8 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     </div>}
     <footer className="ask-actions">
       <small className="ask-hint">
-        {busy ? <span className="ask-busy" role="status">{t("Submit when the agent stops.")}</span> : <>
+        {reviewBusy ? <span className="ask-busy" role="status">{t("Submit when the agent stops.")}</span>
+          : busy ? <span className="ask-busy" role="status">{t("Will be sent when the agent stops.")}</span> : <>
           <kbd>Enter</kbd>{t(remaining ? "next" : "send")}
           {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
           <kbd>Esc</kbd>{t("cancel")}
@@ -510,8 +561,8 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         title={t("Ask a side question about this session (/ask)")} aria-label={t("Ask a side question about this session (/ask)")} onClick={onSideQuestion} />}
       <Button size="small" variant="minimal" disabled={reading || !pageUsable} text={t("Cancel")} onClick={requestCancel} />
       {count > 1 && <Button size="small" variant="outlined" disabled={questionIndex === 0} icon={<AppIcon name="chevronLeft" size={14} />} text={t("Back")} onClick={event => { show(questionIndex - 1, event.currentTarget); }} />}
-      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && (!sendable || busy)} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
-        endIcon={<AppIcon name={remaining ? "chevronRight" : "send"} size={14} />} onClick={event => submitOrAdvance(event.currentTarget)} />
+      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && (!sendable || reviewBusy)} text={t(remaining ? "Next" : requested ? "Submit review" : busy ? "Queue answer" : "Submit")}
+        endIcon={<AppIcon name={remaining ? "chevronRight" : busy && !requested ? "queue" : "send"} size={14} />} onClick={event => submitOrAdvance(event.currentTarget)} />
     </footer>
     </fieldset>}
     {recoveryInCard && !atDraftLimit && recoveryCards}
@@ -545,13 +596,20 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       <ObservationStatus unavailable={notice === "failed"} />
       {!recoveryInCard && recoveryCards}
       {inPlace && questions}
-      {unsettled.map(entry => <div className="ask-unsettled" key={entry.request.action.actionId} role="status">
-        <AppIcon name="error" size={14} />
-        <span>{t(entry.kind === "answer" ? "Answer not confirmed" : "Cancel not confirmed")}{(entry.observed ?? entry.result) && ` · ${(entry.observed ?? entry.result)!.status}`}</span>
-        <Button size="small" variant="minimal" icon={<AppIcon name="refresh" size={14} />} text={t("Check")} onClick={() => { void actions.observeRemote(entry.request.action.actionId, request => sessionAsks.observe({
-          expectedHostEpoch: request.expectedHostEpoch, actionId: request.action.actionId, handle: askWireHandle(request.action.handle),
-        }, { timeoutMilliseconds: 8000 }), () => { capability.observe({ status: "stale_epoch", epoch }); }); }} />
-      </div>)}
+      {unsettled.map(entry => {
+        const outcome = entry.observed ?? entry.result;
+        const reasonKey = outcome?.reason ? refusalReasons[outcome.reason] : undefined;
+        const detail = reasonKey ? t(reasonKey) : outcome?.reason ?? outcome?.status;
+        const canCheck = !entry.observed || entry.observed.status === "submitting";
+        return <div className="ask-unsettled" key={entry.request.action.actionId} role="status">
+          <AppIcon name="error" size={14} />
+          <span>{t(entry.kind === "answer" ? "Answer not confirmed" : "Cancel not confirmed")}{detail && ` · ${detail}`}</span>
+          {canCheck && <Button size="small" variant="minimal" icon={<AppIcon name="refresh" size={14} />} text={t("Check")} onClick={() => { void actions.observeRemote(entry.request.action.actionId, request => sessionAsks.observe({
+            expectedHostEpoch: request.expectedHostEpoch, actionId: request.action.actionId, handle: askWireHandle(request.action.handle),
+          }, { timeoutMilliseconds: 8000 }), () => { capability.observe({ status: "stale_epoch", epoch }); }); }} />}
+          <Button size="small" variant="minimal" icon={<AppIcon name="close" size={14} />} aria-label={t("Dismiss")} title={t("Dismiss")} onClick={() => actions.dismiss(entry.request.action.actionId)} />
+        </div>;
+      })}
     </section>}
   </>;
 }

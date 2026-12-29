@@ -196,7 +196,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         _capacity = capacity;
         _reviewPermissions = reviewPermissions;
         _enableUserInput = enableUserInput;
-        Asks = new OwnedSessionAskService(enableAsks, (request, context) => AdmitSendCore(request, context, CancellationToken.None));
+        Asks = new OwnedSessionAskService(enableAsks, (request, context) => AdmitSendCore(request, context, CancellationToken.None), TryQueueAskAnswerAsync);
         if (enableAsks) runtime.RunAsks = Asks;
         Fallback = new SessionFallbackCoordinator(this, runtime);
         runtime.RunFailureFallback = Fallback.TryClaim;
@@ -590,6 +590,29 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     /// <exception cref="OperationCanceledException">Cancellation was requested before acceptance.</exception>
     public OwnedSessionCommandAdmission AdmitSend(OwnedTextSendRequest request, CancellationToken cancellationToken = default)
         => AdmitSendCore(request, null, cancellationToken);
+
+    // Queues an ask answer when the session is busy with another run so a continuously active session does not refuse
+    // the user's response. Never enqueues while the command owner is closing or the session is reserved for deletion/retirement.
+    private async Task<string?> TryQueueAskAnswerAsync(OwnedTextSendRequest request)
+    {
+        lock (_gate)
+        {
+            if (_closed || _retained || Reserved(request.SessionId)) return null;
+        }
+
+        var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, CancellationToken.None).ConfigureAwait(false);
+        if (session is null) return null;
+        var kind = request.Provenance ?? AgentPromptProvenance.UserAnswer;
+        try
+        {
+            var queued = await _runtime.QueuePromptAsync(session, request.Text, kind, submittedBy: null, CancellationToken.None).ConfigureAwait(false);
+            return queued.QueueItemId;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or SessionInCloudException or SessionInUseException or SessionLeaseUnavailableException or ObjectDisposedException)
+        {
+            return null;
+        }
+    }
 
     private OwnedSessionCommandAdmission AdmitSendCore(OwnedTextSendRequest request, OwnedAskSubmission? askSubmission, CancellationToken cancellationToken)
     {

@@ -4,14 +4,15 @@ import type { ProjectFileReadRequest, ProjectFileReadResponse, ProjectFileWriteR
   SessionAskResult } from "../../../obj/neoastra/neoastra";
 export * from "../demo-api";
 
-export type FileReviewHost = { page: SessionAsksPage; answers: SessionAskActionRequest[]; cancels: SessionAskActionRequest[]; files: Map<string, string> };
+export type FileReviewHost = { page: SessionAsksPage; answers: SessionAskActionRequest[]; cancels: SessionAskActionRequest[]; files: Map<string, string>;
+  answerHandler?: (request: SessionAskActionRequest) => Promise<SessionAskResult> };
 const host = () => (window as Window & { fileReviewHost?: FileReviewHost }).fileReviewHost!;
 const admitted = (request: SessionAskActionRequest, status: string): SessionAskResult =>
   ({ status: "ok", hostEpoch: request.expectedHostEpoch, disposition: { actionId: request.action.actionId, handle: request.action.handle, status, runId: status === "admitted" ? "run-2" : null } });
 
 export const sessionAsks = {
   list: async () => host().page,
-  answer: async (request: SessionAskActionRequest) => { host().answers.push(request); return admitted(request, "admitted"); },
+  answer: async (request: SessionAskActionRequest) => { host().answers.push(request); return host().answerHandler ? host().answerHandler!(request) : admitted(request, "admitted"); },
   cancel: async (request: SessionAskActionRequest) => { host().cancels.push(request); return admitted(request, "cancelled"); },
   observe: async (request: SessionAskObservationRequest): Promise<SessionAskResult> => ({ status: "ok", hostEpoch: request.expectedHostEpoch, disposition: null }),
 };

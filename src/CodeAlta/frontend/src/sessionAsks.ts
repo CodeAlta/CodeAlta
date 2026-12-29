@@ -7,7 +7,7 @@ export type AskReviewVerdict = "approved" | "changes_requested" | "commented";
 export type AskReviewAnswer = Readonly<{ verdict: AskReviewVerdict; overall: string | null }>;
 export type AskActionRequest = Readonly<{ expectedHostEpoch: string; action: Readonly<{ actionId: string; handle: AskHandle; answers: readonly AskAnswer[];
   review: AskReviewAnswer | null }> }>;
-export type AskDisposition = Readonly<{ actionId: string; handle: AskHandle; status: string; runId: string | null }>;
+export type AskDisposition = Readonly<{ actionId: string; handle: AskHandle; status: string; runId: string | null; reason: string | null }>;
 export type AskQuestion = Readonly<{ title: string; question: string; description: string | null;
   choices: readonly Readonly<{ title: string; description: string | null }>[];
   allowMultiSelect?: boolean;
@@ -29,7 +29,7 @@ export type AskPage = Readonly<{ head: Readonly<{ handle: AskHandle; request: Re
 type Rpc = (request: AskActionRequest) => Promise<unknown>;
 type Observation = { waiter?: Promise<unknown>; work?: Promise<void>; finished: boolean };
 type Entry = { request: AskActionRequest; kind: "answer" | "cancel"; transport: "pending" | "settled" | "uncertain";
-  result: AskDisposition | null; observed: AskDisposition | null; waiter?: Promise<unknown>; work?: Promise<void>;
+  result: AskDisposition | null; observed: AskDisposition | null; dismissed: boolean; waiter?: Promise<unknown>; work?: Promise<void>;
   observation?: Observation; invalidateCapability: () => void };
 
 function object(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
@@ -83,16 +83,18 @@ function disposition(value: unknown): AskDisposition | null {
   if (!object(value) || !guid(value.actionId) || !validAskHandle(value.handle) || typeof value.status !== "string"
     || !["submitting", "admitted", "not_admitted", "indeterminate", "cancelled", "rejected", "conflict", "capacity", "closed", "disabled"].includes(value.status)
     || (value.runId !== null && !identity(value.runId)) || (value.status === "admitted" && !identity(value.runId))) return null;
-  return Object.freeze({ actionId: value.actionId, handle: Object.freeze(askWireHandle(value.handle)), status: value.status, runId: value.runId as string | null });
+  const reason = value.reason === undefined || value.reason === null ? null : text(value.reason, 64) ? value.reason : undefined;
+  if (reason === undefined) return null;
+  return Object.freeze({ actionId: value.actionId, handle: Object.freeze(askWireHandle(value.handle)), status: value.status, runId: value.runId as string | null, reason });
 }
 
 /**
  * Whether a retained action is shown as not confirmed: its wait failed or its outcome is not a success. The host's
  * later evidence comes first: an answer the session received or a cancel the host made needs no row, even after the
- * page stopped waiting for its reply.
+ * page stopped waiting for its reply. Dismissed rows are hidden while remaining retained for action safety.
  */
-export function askActionUnconfirmed(entry: Readonly<{ transport: "pending" | "settled" | "uncertain"; result: AskDisposition | null; observed: AskDisposition | null }>): boolean {
-  if (entry.transport === "pending") return false;
+export function askActionUnconfirmed(entry: Readonly<{ transport: "pending" | "settled" | "uncertain"; result: AskDisposition | null; observed: AskDisposition | null; dismissed?: boolean }>): boolean {
+  if (entry.dismissed || entry.transport === "pending") return false;
   const status = (entry.observed ?? entry.result)?.status;
   return status !== "admitted" && status !== "cancelled";
 }
@@ -201,9 +203,18 @@ export function createAskActions(answer: Rpc, cancel: Rpc) {
   let revision = 0;
   let invalid = false;
   const publish = () => { revision++; for (const listener of listeners) { try { listener(); } catch { /* Presentation cannot change retained evidence. */ } } };
-  const view = (entry: Entry) => Object.freeze({ request: entry.request, kind: entry.kind, transport: entry.transport, result: entry.result, observed: entry.observed });
+  const view = (entry: Entry) => Object.freeze({ request: entry.request, kind: entry.kind, transport: entry.transport, result: entry.result, observed: entry.observed, dismissed: entry.dismissed });
   const blocked = (handle: AskHandle) => invalid || [...entries.values()].some(e => e.request.action.handle.askId === handle.askId
     && (e.transport !== "settled" || !e.observed || e.result?.status === "indeterminate" || same(e.request.action.handle, handle)));
+  const dismissSuperseded = (askId: string, winningActionId: string) => {
+    for (const [id, other] of entries) {
+      if (id === winningActionId || other.request.action.handle.askId !== askId || other.dismissed) continue;
+      const otherStatus = (other.observed ?? other.result)?.status;
+      if (other.transport === "settled" && otherStatus !== "indeterminate" && otherStatus !== "admitted" && otherStatus !== "cancelled") {
+        other.dismissed = true;
+      }
+    }
+  };
   const invalidate = (invalidateCapability: () => void = () => {}) => {
     invalid = true;
     for (const entry of entries.values()) if (entry.transport === "pending") entry.transport = "uncertain";
@@ -219,7 +230,9 @@ export function createAskActions(answer: Rpc, cancel: Rpc) {
     if (!entry || !observed || observed.actionId !== id || !same(observed.handle, entry.request.action.handle)) return;
     const known = entry.observed ?? entry.result;
     if (listed && observed.status === "submitting" && known && known.status !== "submitting") return;
-    entry.observed = observed; publish();
+    entry.observed = observed;
+    if (observed.status === "admitted" || observed.status === "cancelled") dismissSuperseded(entry.request.action.handle.askId, id);
+    publish();
   };
   const observeEpoch = (value: unknown, epoch: string, invalidateCapability: () => void): boolean => {
     if (!object(value) || !guid(value.hostEpoch) || !text(value.status, 64)) return false;
@@ -232,6 +245,12 @@ export function createAskActions(answer: Rpc, cancel: Rpc) {
     get(id: string) { const value = entries.get(id); return value ? view(value) : undefined; },
     forSession(session: string) { return [...entries.values()].filter(e => e.request.action.handle.sessionId === session).map(view); },
     blocked(handle: AskHandle) { return blocked(handle); },
+    dismiss(id: string) {
+      const entry = entries.get(id);
+      if (!entry || entry.transport === "pending" || entry.dismissed) return;
+      entry.dismissed = true;
+      publish();
+    },
     invalidate(_epoch: string) { invalidate(); },
     readPage(value: unknown, epoch: string, session: string, isCurrent: () => boolean, invalidateCapability: () => void): AskPage | undefined {
       const currentEpoch = observeEpoch(value, epoch, invalidateCapability);
@@ -246,7 +265,7 @@ export function createAskActions(answer: Rpc, cancel: Rpc) {
       const existing = entries.get(request.action.actionId);
       if (existing) return existing.work ?? Promise.resolve(); // Never dispatch again.
       if (!allowed() || blocked(request.action.handle) || entries.size >= 256) return Promise.resolve();
-      const entry: Entry = { request, kind, transport: "pending", result: null, observed: null, invalidateCapability };
+      const entry: Entry = { request, kind, transport: "pending", result: null, observed: null, dismissed: false, invalidateCapability };
       entries.set(request.action.actionId, entry);
       let release!: () => void;
       const launch = new Promise<void>(resolve => { release = resolve; });
@@ -262,7 +281,10 @@ export function createAskActions(answer: Rpc, cancel: Rpc) {
           } else {
             const result = disposition(value.disposition);
             if (!result || result.actionId !== request.action.actionId || !same(result.handle, request.action.handle)) entry.transport = "uncertain";
-            else if (entry.transport === "pending" && !invalid) { entry.result = result; entry.transport = "settled"; }
+            else if (entry.transport === "pending" && !invalid) {
+              entry.result = result; entry.transport = "settled";
+              if (result.status === "admitted" || result.status === "cancelled") dismissSuperseded(request.action.handle.askId, request.action.actionId);
+            }
           }
         } catch { entry.transport = "uncertain"; }
         finally { publish(); }
@@ -289,7 +311,10 @@ export function createAskActions(answer: Rpc, cancel: Rpc) {
           observeEpoch(value, entry.request.expectedHostEpoch, invalidateCapability);
           if (!object(value) || !guid(value.hostEpoch) || value.hostEpoch !== entry.request.expectedHostEpoch || value.status !== "ok") return;
           const result = disposition(value.disposition);
-          if (result && result.actionId === id && same(result.handle, entry.request.action.handle)) entry.observed = result;
+          if (result && result.actionId === id && same(result.handle, entry.request.action.handle)) {
+            entry.observed = result;
+            if (result.status === "admitted" || result.status === "cancelled") dismissSuperseded(entry.request.action.handle.askId, id);
+          }
         } catch { /* An unsuccessful observation proves nothing about the retained action. */ }
         finally { observation.finished = true; publish(); }
       })();
