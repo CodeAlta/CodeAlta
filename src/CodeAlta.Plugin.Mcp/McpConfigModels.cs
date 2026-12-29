@@ -82,6 +82,33 @@ internal sealed record McpServerDefinition
     public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
     public McpOAuthOptions? OAuth { get; init; }
+
+    // Set when an external definition resolved ${workspaceFolder} or ${workspaceFolderBasename} during discovery,
+    // so caches still know its resolved fields depend on the workspace folder.
+    public bool UsesWorkspaceFolder { get; init; }
+
+    // Normalized external fields with folder placeholders kept unexpanded so runtime expansion happens in one pass
+    // (preventing double-expansion when a folder path contains ${...}) and follows the session's active workspace (worktree).
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal McpExternalTemplate? ExternalTemplate { get; init; }
+}
+
+internal sealed record McpExternalTemplate
+{
+    public string? Command { get; init; }
+
+    public IReadOnlyList<string> Args { get; init; } = [];
+
+    public string? Cwd { get; init; }
+
+    public IReadOnlyDictionary<string, string> Env { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    public string? Url { get; init; }
+
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    // For an inherited external file (.mcp.json of a parent repository), pins folder resolution to that repository.
+    public string? FixedWorkspaceDirectory { get; init; }
 }
 
 internal sealed record McpConfigSource

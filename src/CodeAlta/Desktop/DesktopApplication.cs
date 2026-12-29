@@ -2160,6 +2160,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             NewSessionSpaceFilter = async (projectId, token) => await host.RuntimeService.GetSpaceFilterAsync(spaceView.ShownSpaceId,
                 projectId is null ? null : await host.ProjectCatalog.GetByIdAsync(projectId, token).ConfigureAwait(false), token).ConfigureAwait(false),
             SessionSandboxServers = host.RuntimeService.GetSandboxMcpServersAsync,
+            SessionWorkspaceDirectory = (sessionId, token) => SessionFolderAsync(host, sessionId, token),
             SessionMcpActivity = async (sessionId, token) =>
             {
                 var activity = await host.RuntimeService.GetSessionToolActivityAsync(sessionId, token).ConfigureAwait(false);

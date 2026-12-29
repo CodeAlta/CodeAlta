@@ -125,7 +125,8 @@ internal static class McpConfigFormatAdapter
         McpConfigOrigin origin,
         string path,
         McpExternalContext context,
-        out IReadOnlyList<McpSkippedServer> skipped)
+        out IReadOnlyList<McpSkippedServer> skipped,
+        string? fixedWorkspaceDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -165,7 +166,7 @@ internal static class McpConfigFormatAdapter
                 continue;
             }
 
-            if (McpExternalVariables.TryNormalize(definition, context, out var normalized, out var reason, out var message))
+            if (McpExternalVariables.TryNormalize(definition, context, fixedWorkspaceDirectory, out var normalized, out var reason, out var message))
             {
                 result.Add(normalized);
             }

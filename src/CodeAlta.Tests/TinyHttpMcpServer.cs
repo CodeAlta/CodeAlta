@@ -13,6 +13,7 @@ internal sealed class TinyHttpMcpServer : IAsyncDisposable
     private readonly Task _acceptLoop;
     private readonly object _syncRoot = new();
     private readonly List<IReadOnlyDictionary<string, string>> _requests = [];
+    private readonly List<string> _requestLines = [];
     private readonly List<string> _errors = [];
     private readonly string? _requiredHeaderName;
     private readonly string? _requiredHeaderValue;
@@ -38,6 +39,14 @@ internal sealed class TinyHttpMcpServer : IAsyncDisposable
         lock (_syncRoot)
         {
             return _requests.Any(headers => headers.TryGetValue(name, out var actual) && string.Equals(actual, value, StringComparison.Ordinal));
+        }
+    }
+
+    public bool SawRequestLine(string expectedSubstring)
+    {
+        lock (_syncRoot)
+        {
+            return _requestLines.Any(line => line.Contains(expectedSubstring, StringComparison.Ordinal));
         }
     }
 
@@ -109,6 +118,7 @@ internal sealed class TinyHttpMcpServer : IAsyncDisposable
 
             lock (_syncRoot)
             {
+                _requestLines.Add(requestLine);
                 _requests.Add(new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase));
             }
 

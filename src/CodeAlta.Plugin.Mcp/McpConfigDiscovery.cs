@@ -19,7 +19,7 @@ internal sealed class McpConfigDiscovery
         var boundedRead = options.BoundedRead ?? !options.ProbeWritability;
         // Without a home of other tools (a separate profile), ${userHome} in a project file of another tool stays the home
         // of the user the servers run as.
-        var context = new McpExternalContext(projectDirectory, home.OtherToolsHome ?? GetUserHome(null));
+        var context = new McpExternalContext(projectDirectory, McpExternalVariables.UserHomeOf(home));
         var sources = new List<McpConfigSource>(2);
         var external = new List<McpConfigSource>(4);
         IReadOnlyList<string> inherited = projectDirectory is null ? [] : InheritedFolders(options.InheritedProjectDirectories);
@@ -216,7 +216,8 @@ internal sealed class McpConfigDiscovery
         try
         {
             var document = McpConfigFormatAdapter.ParseExternalDocument(McpBoundedTextReader.Read(path));
-            var servers = McpConfigFormatAdapter.ReadExternalServers(document, scope, origin, path, context, out var skipped);
+            var fixedWorkspace = inheritedIndex.HasValue ? context.ProjectDirectory : null;
+            var servers = McpConfigFormatAdapter.ReadExternalServers(document, scope, origin, path, context, out var skipped, fixedWorkspace);
             sources.Add(new McpConfigSource
             {
                 Scope = scope,

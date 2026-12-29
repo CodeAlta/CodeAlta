@@ -6357,11 +6357,15 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             }
         }
 
+        var isGlobal = info.Session.Kind == SessionViewKind.GlobalSession;
+        var activeWorkFolder = info.Session.WorktreeDirectory is { Length: > 0 } worktree && Directory.Exists(worktree) ? worktree : workingDirectory;
         return new SessionExecutionOptions
         {
             ProviderId = new ModelProviderId(info.Session.ResolvedProviderKey),
             ProviderKey = info.Session.ResolvedProviderKey,
             WorkingDirectory = workingDirectory,
+            WorkspaceDirectory = isGlobal ? null : activeWorkFolder,
+            IsGlobalSession = isGlobal,
             ProjectRoots = projectRoots,
             Model = modelId,
             ReasoningEffort = reasoning,
@@ -6369,7 +6373,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             SessionKind = NormalizeOptionalText(info.Session.SessionKind),
             // The session works where it records: its worktree while that folder exists, the folder of its project otherwise.
             Tools = CreateAltaSessionTools(context, info.Session.ProviderId, info.Session.ResolvedProviderKey, modelId, () => info.Session.SessionId, info.Session.ProjectRef,
-                info.Session.WorktreeDirectory is { Length: > 0 } worktree && Directory.Exists(worktree) ? worktree : workingDirectory, workingDirectory, info.Session.Options),
+                activeWorkFolder, workingDirectory, info.Session.Options),
             OnPermissionRequest = InteractionDefaults(context).OnPermissionRequest,
             OnUserInputRequest = InteractionDefaults(context).OnUserInputRequest,
         };

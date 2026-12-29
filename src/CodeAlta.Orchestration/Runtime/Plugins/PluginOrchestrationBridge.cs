@@ -536,8 +536,10 @@ public sealed partial class PluginOrchestrationBridge
         string? effectiveModelOverride = null)
         => new()
         {
-            ProjectId = projectId,
-            ProjectPath = executionOptions.WorkingDirectory,
+            ProjectId = executionOptions.IsGlobalSession ? null : projectId,
+            ProjectPath = executionOptions.IsGlobalSession ? null : executionOptions.WorkingDirectory,
+            WorkspaceDirectory = executionOptions.IsGlobalSession ? null : (executionOptions.WorkspaceDirectory ?? executionOptions.WorkingDirectory),
+            IsGlobalScope = executionOptions.IsGlobalSession,
             SessionId = sessionId,
             SpaceId = spaceId,
             ProviderId = executionOptions.ProviderId.Value,
@@ -547,16 +549,21 @@ public sealed partial class PluginOrchestrationBridge
 
     // The scope of a session outside a run: its provider and model as the session records them.
     private static PluginAdapterOperationOptions SessionScope(SessionViewDescriptor session, string? spaceId)
-        => MarkHeadless(new PluginAdapterOperationOptions
+    {
+        var isGlobal = session.Kind == SessionViewKind.GlobalSession;
+        return MarkHeadless(new PluginAdapterOperationOptions
         {
-            ProjectId = session.ProjectRef,
-            ProjectPath = session.WorkingDirectory,
+            ProjectId = isGlobal ? null : session.ProjectRef,
+            ProjectPath = isGlobal ? null : session.WorkingDirectory,
+            WorkspaceDirectory = isGlobal ? null : (SessionRuntimeService.ExistingWorktree(session.WorktreeDirectory) ?? session.WorkingDirectory),
+            IsGlobalScope = isGlobal,
             SessionId = session.SessionId,
             SpaceId = spaceId,
             ProviderId = session.ResolvedProviderKey,
             Model = session.ModelId,
             IsCodeAltaManagedProvider = IsCodeAltaManagedProvider(new ModelProviderId(session.ResolvedProviderKey)),
         });
+    }
 
     /// <summary>
     /// Gets plugin-contributed transient session event projectors applicable to an orchestration scope.
@@ -933,6 +940,8 @@ public sealed record PluginAgentRunAugmentation
             ProviderId = source.ProviderId,
             ProviderKey = source.ProviderKey,
             WorkingDirectory = source.WorkingDirectory,
+            WorkspaceDirectory = source.WorkspaceDirectory,
+            IsGlobalSession = source.IsGlobalSession,
             ProjectRoots = source.ProjectRoots,
             Model = source.Model,
             ReasoningEffort = source.ReasoningEffort,

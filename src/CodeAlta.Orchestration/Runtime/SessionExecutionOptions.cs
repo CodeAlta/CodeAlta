@@ -27,6 +27,18 @@ public sealed class SessionExecutionOptions
     public required string WorkingDirectory { get; init; }
 
     /// <summary>
+    /// Gets or initializes the active workspace directory for the session when it differs from <see cref="WorkingDirectory"/>
+    /// (for example, an active git worktree checkout); <see langword="null"/> otherwise.
+    /// </summary>
+    public string? WorkspaceDirectory { get; init; }
+
+    /// <summary>
+    /// Gets or initializes a value indicating whether the session is an explicitly projectless global session
+    /// (where <see cref="WorkingDirectory"/> is the global root rather than a project workspace).
+    /// </summary>
+    public bool IsGlobalSession { get; init; }
+
+    /// <summary>
     /// Gets or initializes active project roots for project-local agent overlays.
     /// </summary>
     public IReadOnlyList<string> ProjectRoots { get; init; } = [];

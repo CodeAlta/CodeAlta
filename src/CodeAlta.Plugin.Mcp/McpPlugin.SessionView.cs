@@ -171,13 +171,22 @@ public sealed partial class McpPlugin
             }
         }
 
+        var workspaceDirectory = snapshot.WorkspaceDirectory ?? snapshot.ProjectDirectory;
+        if (activation is not null && scope is not null && activation.TryGetSessionScope(scope, out _, out var sessionWorkspace))
+        {
+            workspaceDirectory = sessionWorkspace;
+        }
+
         // Use the runtime's map over the entire configuration, even if a space or sandbox hides a collision.
         var aliasParts = McpRuntimeService.CreateServerAliasPartMap(effective);
         var views = new List<McpSessionServerView>();
         foreach (var server in snapshot.Servers.Where(static server => server.State is McpManagementServerState.Configured or McpManagementServerState.Disabled)
                      .OrderBy(static server => server.Key, StringComparer.OrdinalIgnoreCase))
         {
-            var list = definitions.TryGetValue(server.Key, out var definition) ? cache.Read(server.Key, McpToolListCache.Fingerprint(definition)) : null;
+            var list = definitions.TryGetValue(server.Key, out var definition)
+                && !(string.IsNullOrWhiteSpace(workspaceDirectory) && McpExternalVariables.UsesWorkspaceFolder(definition))
+                ? cache.Read(server.Key, McpToolListCache.Fingerprint(definition, workspaceDirectory, home))
+                : null;
             var serverEnabled = server.PolicyEnabled != false;
             var serverWhole = serverEnabled && whole.Contains(server.Key);
             var tools = (list?.Tools ?? [])

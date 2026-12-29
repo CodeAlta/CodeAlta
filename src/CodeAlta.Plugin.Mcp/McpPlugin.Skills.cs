@@ -19,14 +19,14 @@ public sealed partial class McpPlugin
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
         if (context.SandboxMcpServers is { Count: 0 }) return null;
-        var projectPath = ResolveProjectPath(context.ProjectPath, context.Services.Workspace.SelectedProjectPath, null);
+        var (projectPath, workspaceDirectory) = ResolveContextDirectories(context);
         IReadOnlyList<McpCachedSkillList> lists;
         McpPolicyOptions policy;
         await using (var runtime = _connections.CreateRuntime(_home))
         {
             try
             {
-                lists = runtime.ListCachedSkills(new McpRuntimeRequest { ProjectDirectory = projectPath, SpaceId = context.SpaceId });
+                lists = runtime.ListCachedSkills(new McpRuntimeRequest { ProjectDirectory = projectPath, WorkspaceDirectory = workspaceDirectory, SpaceId = context.SpaceId });
                 policy = LoadPolicy(projectPath);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or Tomlyn.TomlException)

@@ -760,6 +760,647 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task GlobalCodeAltaMcpConfig_ResolvesWorkspaceAndFolderPlaceholdersAcrossAllFields_AndPreservesFile()
+    {
+        // #736: global ~/.alta/mcp.json resolves ${workspaceFolder}, ${workspaceFolderBasename}, ${userHome},
+        // ${pathSeparator} and ${/} across command, args, cwd, env, url and headers, leaving the file untouched.
+        using var project = TempDirectory.Create();
+        var subDir = Directory.CreateDirectory(Path.Combine(project.Path, "sub")).FullName;
+        var argsCapture = Path.Combine(project.Path, "captured-args.json");
+        var defaultCwdCapture = Path.Combine(project.Path, "captured-default-cwd.json");
+        var commandWrapper = CreateExecutableCopy(project.Path);
+        await using var httpServer = TinyHttpMcpServer.Start();
+
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        var written = JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["stdio-all"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}", "${workspaceFolderBasename}", "${userHome}", "${pathSeparator}", "${/}" },
+                    cwd = "${workspaceFolder}${/}sub",
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_ARGS_FILE"] = argsCapture,
+                        ["MCP_TEST_START_DIR"] = "${workspaceFolder}${/}env-started-${workspaceFolderBasename}",
+                        ["MCP_TEST_EXTRA_TOOL"] = "tool_${workspaceFolderBasename}",
+                    },
+                },
+                ["stdio-no-cwd"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_ARGS_FILE"] = defaultCwdCapture,
+                    },
+                },
+                ["stdio-command"] = new
+                {
+                    command = "${workspaceFolder}${/}" + Path.GetFileName(commandWrapper),
+                    args = new[] { TinyServerAssemblyPath },
+                },
+                ["http-all"] = new
+                {
+                    type = "http",
+                    url = httpServer.Endpoint + "/${workspaceFolderBasename}",
+                    headers = new Dictionary<string, string>
+                    {
+                        ["X-Workspace"] = "${workspaceFolder}",
+                        ["X-Workspace-Name"] = "${workspaceFolderBasename}",
+                        ["X-User-Home"] = "${userHome}",
+                        ["X-Sep"] = "${pathSeparator}${/}",
+                    },
+                },
+            },
+        });
+        File.WriteAllText(globalPath, written);
+
+        await using var service = new McpRuntimeService(_home.Path);
+        var search = await service.SearchToolsAsync(new McpRuntimeRequest { ProjectDirectory = project.Path }, serverFilter: null, query: null, CancellationToken.None);
+
+        Assert.AreEqual(0, search.Diagnostics.Count, string.Join(Environment.NewLine, search.Diagnostics.Select(static d => $"{d.Server}: {d.Code}: {d.Message}")));
+        var basename = Path.GetFileName(Path.TrimEndingDirectorySeparator(project.Path));
+        Assert.IsTrue(search.Tools.Any(tool => tool.Server == "stdio-all" && tool.Name == "tool_" + basename), "env placeholder should resolve ${workspaceFolderBasename}.");
+        Assert.IsTrue(search.Tools.Any(tool => tool.Server == "stdio-command" && tool.Name == "echo"), "command placeholder should resolve ${workspaceFolder} and ${/}.");
+        Assert.IsTrue(Directory.Exists(Path.Combine(project.Path, "env-started-" + basename)), "env should resolve ${workspaceFolder}, ${/} and ${workspaceFolderBasename}.");
+
+        using (var captured = JsonDocument.Parse(File.ReadAllText(argsCapture)))
+        {
+            var receivedArgs = captured.RootElement.GetProperty("args").EnumerateArray().Select(static item => item.GetString()!).ToArray();
+            var sep = Path.DirectorySeparatorChar.ToString();
+            CollectionAssert.AreEqual(new[] { project.Path, basename, _home.Path, sep, sep }, receivedArgs);
+            Assert.AreEqual(Path.GetFullPath(subDir), Path.GetFullPath(captured.RootElement.GetProperty("cwd").GetString()!));
+        }
+
+        // A global server without an explicit cwd keeps the process working directory (does not force cwd = project.Path).
+        using (var capturedDefaultCwd = JsonDocument.Parse(File.ReadAllText(defaultCwdCapture)))
+        {
+            var receivedArgs = capturedDefaultCwd.RootElement.GetProperty("args").EnumerateArray().Select(static item => item.GetString()!).ToArray();
+            CollectionAssert.AreEqual(new[] { project.Path }, receivedArgs);
+            Assert.AreNotEqual(Path.GetFullPath(project.Path), Path.GetFullPath(capturedDefaultCwd.RootElement.GetProperty("cwd").GetString()!));
+        }
+
+        Assert.IsTrue(httpServer.SawRequestLine("/mcp/" + basename), "HTTP URL should resolve ${workspaceFolderBasename}.");
+        Assert.IsTrue(httpServer.SawHeader("X-Workspace", project.Path), "HTTP header should resolve ${workspaceFolder}.");
+        Assert.IsTrue(httpServer.SawHeader("X-Workspace-Name", basename), "HTTP header should resolve ${workspaceFolderBasename}.");
+        Assert.IsTrue(httpServer.SawHeader("X-User-Home", _home.Path), "HTTP header should resolve ${userHome}.");
+        Assert.IsTrue(httpServer.SawHeader("X-Sep", Path.DirectorySeparatorChar.ToString() + Path.DirectorySeparatorChar), "HTTP header should resolve ${pathSeparator} and ${/}.");
+        Assert.AreEqual(written, File.ReadAllText(globalPath), "Global ~/.alta/mcp.json must preserve placeholders verbatim.");
+    }
+
+    [TestMethod]
+    public async Task GlobalMcpServerWithWorkspaceFolder_IsolatesProjectsAndWorktreesAcrossRuntimeAndCaches()
+    {
+        // Two different projects and a git worktree sharing one global ~/.alta/mcp.json server with ${workspaceFolder}
+        // must never collide in McpRuntimeService._servers, McpToolListCache, instructions scope, McpSkillListCache,
+        // or McpPlugin.DescribeServers.
+        using var projectA = TempDirectory.Create();
+        using var projectB = TempDirectory.Create();
+        using var worktreeW = TempDirectory.Create();
+        var argsA = Path.Combine(projectA.Path, "args.json");
+        var argsB = Path.Combine(projectB.Path, "args.json");
+        var argsW = Path.Combine(worktreeW.Path, "args.json");
+
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        File.WriteAllText(globalPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["by-args"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_ARGS_FILE"] = "${workspaceFolder}${/}args.json",
+                        ["MCP_TEST_EXTRA_TOOL"] = "tool_${workspaceFolderBasename}",
+                        ["MCP_TEST_SERVER_TITLE"] = "Title ${workspaceFolderBasename}",
+                        ["MCP_TEST_INSTRUCTIONS"] = "Instructions for ${workspaceFolderBasename}",
+                        ["MCP_TEST_SKILLS"] = "1",
+                    },
+                },
+                ["by-env-only"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_EXTRA_TOOL"] = "env_${workspaceFolderBasename}",
+                        ["MCP_TEST_SERVER_TITLE"] = "EnvTitle ${workspaceFolderBasename}",
+                        ["MCP_TEST_INSTRUCTIONS"] = "EnvInstructions for ${workspaceFolderBasename}",
+                    },
+                },
+            },
+        }));
+
+        // Use a single shared McpRuntimeService instance across projectA, projectB, and worktreeW to catch pool/cache collisions.
+        await using var service = new McpRuntimeService(_home.Path, configCache: null, advertiseApps: false, loadsSkills: true);
+        var reqA = new McpRuntimeRequest { ProjectDirectory = projectA.Path };
+        var reqB = new McpRuntimeRequest { ProjectDirectory = projectB.Path };
+        var reqW = new McpRuntimeRequest { ProjectDirectory = worktreeW.Path };
+
+        var resA = await service.SearchToolsAsync(reqA, serverFilter: null, query: null, CancellationToken.None, useCache: false);
+        var resB = await service.SearchToolsAsync(reqB, serverFilter: null, query: null, CancellationToken.None, useCache: false);
+        var resW = await service.SearchToolsAsync(reqW, serverFilter: null, query: null, CancellationToken.None, useCache: false);
+
+        Assert.AreEqual(0, resA.Diagnostics.Count);
+        Assert.AreEqual(0, resB.Diagnostics.Count);
+        Assert.AreEqual(0, resW.Diagnostics.Count);
+
+        var nameA = Path.GetFileName(projectA.Path);
+        var nameB = Path.GetFileName(projectB.Path);
+        var nameW = Path.GetFileName(worktreeW.Path);
+
+        // Runtime process pool isolation: each project/worktree received its own folder in args and its own tools.
+        Assert.IsTrue(resA.Tools.Any(t => t.Server == "by-args" && t.Name == "tool_" + nameA));
+        Assert.IsFalse(resA.Tools.Any(t => t.Server == "by-args" && t.Name == "tool_" + nameB));
+        Assert.IsTrue(resB.Tools.Any(t => t.Server == "by-args" && t.Name == "tool_" + nameB));
+        Assert.IsFalse(resB.Tools.Any(t => t.Server == "by-args" && t.Name == "tool_" + nameA));
+        Assert.IsTrue(resW.Tools.Any(t => t.Server == "by-args" && t.Name == "tool_" + nameW));
+        Assert.IsFalse(resW.Tools.Any(t => t.Server == "by-args" && t.Name == "tool_" + nameA));
+
+        Assert.IsTrue(resA.Tools.Any(t => t.Server == "by-env-only" && t.Name == "env_" + nameA));
+        Assert.IsTrue(resB.Tools.Any(t => t.Server == "by-env-only" && t.Name == "env_" + nameB));
+        Assert.IsTrue(resW.Tools.Any(t => t.Server == "by-env-only" && t.Name == "env_" + nameW));
+
+        Assert.AreEqual(projectA.Path, JsonDocument.Parse(File.ReadAllText(argsA)).RootElement.GetProperty("args")[0].GetString());
+        Assert.AreEqual(projectB.Path, JsonDocument.Parse(File.ReadAllText(argsB)).RootElement.GetProperty("args")[0].GetString());
+        Assert.AreEqual(worktreeW.Path, JsonDocument.Parse(File.ReadAllText(argsW)).RootElement.GetProperty("args")[0].GetString());
+
+        // On-disk McpToolListCache + InstructionsScope isolation on a fresh runtime (without starting servers).
+        await using var reader = new McpRuntimeService(_home.Path, configCache: null, advertiseApps: false, loadsSkills: true);
+        var catA = reader.GetCachedCatalog(reqA);
+        var catB = reader.GetCachedCatalog(reqB);
+        var catW = reader.GetCachedCatalog(reqW);
+        var catGlobal = reader.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = null });
+
+        Assert.AreEqual("Title " + nameA, catA.VisibleServers.Single(s => s.ServerKey == "by-args").ServerTitle);
+        Assert.AreEqual("Instructions for " + nameA, catA.VisibleServers.Single(s => s.ServerKey == "by-args").Instructions);
+        Assert.IsTrue(catA.VisibleServers.Single(s => s.ServerKey == "by-args").Deferred.Any(t => t.Name == "tool_" + nameA));
+        Assert.AreEqual("Title " + nameB, catB.VisibleServers.Single(s => s.ServerKey == "by-args").ServerTitle);
+        Assert.AreEqual("Instructions for " + nameB, catB.VisibleServers.Single(s => s.ServerKey == "by-args").Instructions);
+        Assert.IsTrue(catB.VisibleServers.Single(s => s.ServerKey == "by-args").Deferred.Any(t => t.Name == "tool_" + nameB));
+        Assert.AreEqual("Title " + nameW, catW.VisibleServers.Single(s => s.ServerKey == "by-args").ServerTitle);
+        Assert.IsTrue(catW.VisibleServers.Single(s => s.ServerKey == "by-args").Deferred.Any(t => t.Name == "tool_" + nameW));
+
+        Assert.AreEqual("EnvTitle " + nameA, catA.VisibleServers.Single(s => s.ServerKey == "by-env-only").ServerTitle);
+        Assert.AreEqual("EnvTitle " + nameB, catB.VisibleServers.Single(s => s.ServerKey == "by-env-only").ServerTitle);
+        Assert.AreEqual("EnvTitle " + nameW, catW.VisibleServers.Single(s => s.ServerKey == "by-env-only").ServerTitle);
+
+        // Global/projectless catalog must never serve another project's workspace-scoped tool list.
+        Assert.AreEqual(McpCachedServerStatus.Uncached, catGlobal.VisibleServers.Single(s => s.ServerKey == "by-args").Status);
+        Assert.AreEqual(McpCachedServerStatus.Uncached, catGlobal.VisibleServers.Single(s => s.ServerKey == "by-env-only").Status);
+
+        // Cached skill lists are also stored separately per fingerprint without overwriting each other.
+        Assert.AreEqual(1, reader.ListCachedSkills(reqA).Count);
+        Assert.AreEqual(1, reader.ListCachedSkills(reqB).Count);
+        Assert.AreEqual(1, reader.ListCachedSkills(reqW).Count);
+        Assert.AreEqual(0, reader.ListCachedSkills(new McpRuntimeRequest { ProjectDirectory = null }).Count);
+
+        // McpPlugin.DescribeServers resolves the per-project cached tools cleanly.
+        var management = new McpManagementService(_home.Path);
+        var viewA = McpPlugin.DescribeServers(management.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = projectA.Path }), _home.Path);
+        var viewB = McpPlugin.DescribeServers(management.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = projectB.Path }), _home.Path);
+        var viewGlobal = McpPlugin.DescribeServers(management.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = null }), _home.Path);
+        Assert.IsTrue(viewA.Single(v => v.Server.Key == "by-args").Tools.Any(t => t.Name == "tool_" + nameA));
+        Assert.IsTrue(viewB.Single(v => v.Server.Key == "by-args").Tools.Any(t => t.Name == "tool_" + nameB));
+        Assert.AreEqual(0, viewGlobal.Single(v => v.Server.Key == "by-args").Tools.Count);
+    }
+
+    [TestMethod]
+    public async Task GlobalMcpServer_WithoutProjectDirectory_ReportsWorkspaceFolderRequired_AndKeepsOtherGlobalServersWorking()
+    {
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        var copilotPath = Path.Combine(_home.Path, ".copilot", "mcp-config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(copilotPath)!);
+        var homeStartDir = Path.Combine(_home.Path, "home-started");
+
+        File.WriteAllText(globalPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["needs-args"] = new { command = "dotnet", args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" } },
+                ["needs-cwd"] = new { command = "dotnet", args = new[] { TinyServerAssemblyPath }, cwd = "${workspaceFolder}" },
+                ["needs-env"] = new { command = "dotnet", args = new[] { TinyServerAssemblyPath }, env = new Dictionary<string, string> { ["PROJECT_NAME"] = "${workspaceFolderBasename}" } },
+                ["needs-url"] = new { type = "http", url = "https://example.test/mcp/${workspaceFolderBasename}" },
+                ["needs-header"] = new { type = "http", url = "https://example.test/mcp", headers = new Dictionary<string, string> { ["X-Workspace"] = "${workspaceFolder}" } },
+                ["uses-home"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath },
+                    env = new Dictionary<string, string> { ["MCP_TEST_START_DIR"] = "${userHome}${/}home-started" },
+                },
+                ["plain"] = new { command = "dotnet", args = new[] { TinyServerAssemblyPath } },
+            },
+        }));
+        File.WriteAllText(copilotPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["copilot-workspace"] = new { type = "local", command = "dotnet", args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" } },
+            },
+        }));
+
+        // Even if an OS env var named "workspaceFolder" happens to be set, projectless startup must never substitute it.
+        var previousWorkspaceEnv = Environment.GetEnvironmentVariable("workspaceFolder");
+        try
+        {
+            Environment.SetEnvironmentVariable("workspaceFolder", "/should/not/be/used");
+            await using var service = new McpRuntimeService(_home.Path);
+            var globalRequest = new McpRuntimeRequest { ProjectDirectory = null };
+
+            foreach (var key in new[] { "needs-args", "needs-cwd", "needs-env", "needs-url", "needs-header", "copilot-workspace" })
+            {
+                var test = await service.TestServerAsync(globalRequest, key, CancellationToken.None);
+                Assert.AreEqual(0, test.Tools.Count, key);
+                var diagnostic = test.Diagnostics.Single();
+                Assert.AreEqual("workspace_folder_required", diagnostic.Code, $"{key}: {diagnostic.Message}");
+                StringAssert.Contains(diagnostic.Message, "without a project folder", key);
+            }
+
+            // Servers using only ${userHome}/${/} or no placeholders keep working without a project.
+            var homeTest = await service.TestServerAsync(globalRequest, "uses-home", CancellationToken.None);
+            Assert.AreEqual(0, homeTest.Diagnostics.Count, string.Join(Environment.NewLine, homeTest.Diagnostics.Select(static d => d.Message)));
+            Assert.IsTrue(homeTest.Tools.Any(static t => t.Name == "echo"));
+            Assert.IsTrue(Directory.Exists(homeStartDir), "${userHome} and ${/} must resolve in global ~/.alta/mcp.json without a project.");
+
+            var plainTest = await service.TestServerAsync(globalRequest, "plain", CancellationToken.None);
+            Assert.AreEqual(0, plainTest.Diagnostics.Count);
+            Assert.IsTrue(plainTest.Tools.Any(static t => t.Name == "echo"));
+
+            // Now with a project, both ~/.alta/mcp.json and ~/.copilot/mcp-config.json succeed on the SAME runtime!
+            using var project = TempDirectory.Create();
+            var withProject = new McpRuntimeRequest { ProjectDirectory = project.Path };
+            var altaWithProject = await service.TestServerAsync(withProject, "needs-args", CancellationToken.None);
+            Assert.AreEqual(0, altaWithProject.Diagnostics.Count, string.Join(Environment.NewLine, altaWithProject.Diagnostics.Select(static d => d.Message)));
+            Assert.IsTrue(altaWithProject.Tools.Any(static t => t.Name == "echo"));
+
+            var copilotWithProject = await service.TestServerAsync(withProject, "copilot-workspace", CancellationToken.None);
+            Assert.AreEqual(0, copilotWithProject.Diagnostics.Count, string.Join(Environment.NewLine, copilotWithProject.Diagnostics.Select(static d => d.Message)));
+            Assert.IsTrue(copilotWithProject.Tools.Any(static t => t.Name == "echo"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("workspaceFolder", previousWorkspaceEnv);
+        }
+    }
+
+    [TestMethod]
+    public async Task GlobalAndExternalMcpServers_DoNotDoubleExpandPlaceholdersInsideWorkspaceFolderPath()
+    {
+        // Security / path-injection guard: a project folder whose name literally contains ${...} must be passed
+        // literally in both CodeAlta (~/.alta/mcp.json) and external (~/.copilot/mcp-config.json, .mcp.json) configs
+        // without re-scanning substituted folder paths as environment variables or secrets.
+        using var root = TempDirectory.Create();
+        var injectedEnvName = "CODEALTA_TEST_INJECTED_ENV_" + Guid.NewGuid().ToString("N");
+        var unsetEnvName = "CODEALTA_TEST_UNSET_INJECTED_" + Guid.NewGuid().ToString("N");
+        var trickyProject = Directory.CreateDirectory(Path.Combine(root.Path, $"repo-${{{unsetEnvName}}}-${{{injectedEnvName}}}")).FullName;
+        var globalCapture = Path.Combine(root.Path, "global-args.json");
+        var copilotCapture = Path.Combine(root.Path, "copilot-args.json");
+        var commonCapture = Path.Combine(root.Path, "common-args.json");
+
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        File.WriteAllText(globalPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["safe-alta"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_ARGS_FILE"] = globalCapture,
+                        ["WORKSPACE_ENV"] = "${workspaceFolder}",
+                    },
+                },
+            },
+        }));
+        var copilotPath = Path.Combine(_home.Path, ".copilot", "mcp-config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(copilotPath)!);
+        File.WriteAllText(copilotPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["safe-copilot"] = new
+                {
+                    type = "local",
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_ARGS_FILE"] = copilotCapture,
+                        ["WORKSPACE_ENV"] = "${workspaceFolder}",
+                    },
+                },
+            },
+        }));
+        File.WriteAllText(Path.Combine(trickyProject, ".mcp.json"), JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["safe-common"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_ARGS_FILE"] = commonCapture,
+                        ["WORKSPACE_ENV"] = "${workspaceFolder}",
+                    },
+                },
+            },
+        }));
+
+        try
+        {
+            Environment.SetEnvironmentVariable(injectedEnvName, "MUST_NOT_EXPAND");
+            Environment.SetEnvironmentVariable(unsetEnvName, null);
+            await using var service = new McpRuntimeService(_home.Path);
+            var result = await service.SearchToolsAsync(new McpRuntimeRequest { ProjectDirectory = trickyProject }, serverFilter: null, query: null, CancellationToken.None);
+
+            Assert.AreEqual(0, result.Diagnostics.Count, string.Join(Environment.NewLine, result.Diagnostics.Select(static d => $"{d.Server}: {d.Code}: {d.Message}")));
+            foreach (var capture in new[] { globalCapture, copilotCapture, commonCapture })
+            {
+                using var captured = JsonDocument.Parse(File.ReadAllText(capture));
+                Assert.AreEqual(trickyProject, captured.RootElement.GetProperty("args")[0].GetString(), capture);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(injectedEnvName, null);
+        }
+
+        // On Unix, also verify a folder name containing a colon-delimited ${secret:...} reference never reads a vault.
+        if (!OperatingSystem.IsWindows())
+        {
+            var vaultProject = Directory.CreateDirectory(Path.Combine(root.Path, "repo-${secret:INJECTED_KEY}")).FullName;
+            BindInVault("INJECTED_KEY");
+            var vault = new OneVault("INJECTED_KEY", "super-secret-value") { State = OneVault.Ready };
+            await using var vaultService = new McpRuntimeService(_home.Path) { BoundSecrets = () => vault };
+            var vaultResult = await vaultService.SearchToolsAsync(new McpRuntimeRequest { ProjectDirectory = vaultProject }, serverFilter: null, query: null, CancellationToken.None);
+            Assert.AreEqual(0, vaultResult.Diagnostics.Count, string.Join(Environment.NewLine, vaultResult.Diagnostics.Select(static d => $"{d.Server}: {d.Code}: {d.Message}")));
+            Assert.AreEqual(0, vault.Reads, "Folder name containing ${secret:...} must never trigger vault secret lookup.");
+        }
+    }
+
+    [TestMethod]
+    public async Task GlobalMcpServer_WithSameBasenameProjects_IsolatesConnectionsCachesOAuthAndVaultUse()
+    {
+        // Two projects in different parent folders that share the exact same directory basename ("app") must never
+        // collide when a global server references only ${workspaceFolderBasename}.
+        using var parentA = TempDirectory.Create();
+        using var parentB = TempDirectory.Create();
+        var projectA = Directory.CreateDirectory(Path.Combine(parentA.Path, "app")).FullName;
+        var projectB = Directory.CreateDirectory(Path.Combine(parentB.Path, "app")).FullName;
+        var startDir = Path.Combine(parentA.Path, "starts-ignored");
+
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        File.WriteAllText(globalPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["by-basename"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "--name", "${workspaceFolderBasename}" },
+                    env = new Dictionary<string, string>
+                    {
+                        ["MCP_TEST_START_DIR"] = startDir,
+                    },
+                },
+                ["remote-basename"] = new
+                {
+                    type = "http",
+                    url = "https://example.test/mcp/${workspaceFolderBasename}",
+                },
+                ["remote-plain"] = new
+                {
+                    type = "http",
+                    url = "https://example.test/mcp/static",
+                },
+            },
+        }));
+
+        var snapshot = new McpConfigDiscovery().Discover(new McpConfigPathOptions { UserHomeDirectory = _home.Path, ProjectDirectory = projectA });
+        var byBasename = snapshot.EffectiveServers.Single(s => s.Definition.Key == "by-basename").Definition;
+        var remoteBasename = snapshot.EffectiveServers.Single(s => s.Definition.Key == "remote-basename").Definition;
+        var remotePlain = snapshot.EffectiveServers.Single(s => s.Definition.Key == "remote-plain").Definition;
+
+        // Distinct fingerprints even when only ${workspaceFolderBasename} appears in args or url.
+        Assert.AreNotEqual(
+            McpToolListCache.Fingerprint(byBasename, projectA, _home.Path),
+            McpToolListCache.Fingerprint(byBasename, projectB, _home.Path));
+        Assert.AreNotEqual(
+            McpToolListCache.Fingerprint(remoteBasename, projectA, _home.Path),
+            McpToolListCache.Fingerprint(remoteBasename, projectB, _home.Path));
+        Assert.AreEqual(
+            McpToolListCache.Fingerprint(remotePlain, projectA, _home.Path),
+            McpToolListCache.Fingerprint(remotePlain, projectB, _home.Path));
+
+        // Distinct OAuth token paths for workspace-dependent URLs, shared path for non-workspace URLs.
+        Assert.AreNotEqual(
+            McpOAuthTokenCache.GetTokenPath(_home.Path, remoteBasename, projectA),
+            McpOAuthTokenCache.GetTokenPath(_home.Path, remoteBasename, projectB));
+        Assert.AreEqual(
+            McpOAuthTokenCache.GetTokenPath(_home.Path, remotePlain, projectA),
+            McpOAuthTokenCache.GetTokenPath(_home.Path, remotePlain, projectB));
+
+        // Distinct vault confirmation use strings for workspace-dependent global servers, shared for non-workspace ones.
+        Assert.AreNotEqual(
+            McpRuntimeService.UseOf(new McpRuntimeRequest { ProjectDirectory = projectA }, byBasename),
+            McpRuntimeService.UseOf(new McpRuntimeRequest { ProjectDirectory = projectB }, byBasename));
+        Assert.AreEqual(
+            McpRuntimeService.UseOf(new McpRuntimeRequest { ProjectDirectory = projectA }, remotePlain),
+            McpRuntimeService.UseOf(new McpRuntimeRequest { ProjectDirectory = projectB }, remotePlain));
+
+        // Runtime process pool does not reuse projectA's process for projectB when only ${workspaceFolderBasename} is used.
+        await using var service = new McpRuntimeService(_home.Path);
+        await service.SearchToolsAsync(new McpRuntimeRequest { ProjectDirectory = projectA }, "by-basename", null, CancellationToken.None, useCache: false);
+        await service.SearchToolsAsync(new McpRuntimeRequest { ProjectDirectory = projectB }, "by-basename", null, CancellationToken.None, useCache: false);
+        Assert.AreEqual(2, Directory.GetFiles(startDir, "*.start").Length, "Each same-basename project must start its own server instance.");
+    }
+
+    [TestMethod]
+    public async Task ProjectlessCacheReaders_IgnorePreExistingStaleCacheEntries_ForWorkspaceDependentServers()
+    {
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        File.WriteAllText(globalPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["ws"] = new { command = "dotnet", args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" } },
+            },
+        }));
+
+        // Seed legacy/stale cache files keyed by the raw unexpanded fingerprint (as pre-change builds could write).
+        var rawDef = new McpConfigDiscovery().Discover(new McpConfigPathOptions { UserHomeDirectory = _home.Path, ProjectDirectory = null })
+            .EffectiveServers.Single().Definition;
+        var legacyFingerprint = McpToolListCache.Fingerprint(rawDef);
+        new McpToolListCache(McpToolListCache.FolderOf(_home.Path)).Write(rawDef, [CatalogTool("ws", "stale_tool")]);
+        new McpSkillListCache(McpSkillListCache.FolderOf(_home.Path)).Write(new McpCachedSkillList(
+            "ws", legacyFingerprint, DateTimeOffset.UtcNow, DirectoryRead: false, [], []));
+
+        await using var service = new McpRuntimeService(_home.Path, configCache: null, advertiseApps: false, loadsSkills: true);
+        var globalRequest = new McpRuntimeRequest { ProjectDirectory = null };
+        Assert.AreEqual(McpCachedServerStatus.Uncached, service.GetCachedCatalog(globalRequest).VisibleServers.Single().Status);
+        Assert.AreEqual(0, service.ListCachedSkills(globalRequest).Count);
+        var management = new McpManagementService(_home.Path);
+        var described = McpPlugin.DescribeServers(management.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = null }), _home.Path);
+        Assert.AreEqual(0, described.Single(s => s.Server.Key == "ws").Tools.Count);
+    }
+
+    [TestMethod]
+    public async Task ExternalExplicitEnvWorkspaceFolder_StillReadsEnvironmentVariableWithoutProject()
+    {
+        var copilotPath = Path.Combine(_home.Path, ".copilot", "mcp-config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(copilotPath)!);
+        var capture = Path.Combine(_home.Path, "explicit-env-args.json");
+        File.WriteAllText(copilotPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["env-ws"] = new
+                {
+                    type = "local",
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${env:workspaceFolder}" },
+                    env = new Dictionary<string, string> { ["MCP_TEST_ARGS_FILE"] = capture },
+                },
+            },
+        }));
+
+        var previous = Environment.GetEnvironmentVariable("workspaceFolder");
+        try
+        {
+            Environment.SetEnvironmentVariable("workspaceFolder", "from-os-env");
+            await using var service = new McpRuntimeService(_home.Path);
+            var test = await service.TestServerAsync(new McpRuntimeRequest { ProjectDirectory = null }, "env-ws", CancellationToken.None);
+            Assert.AreEqual(0, test.Diagnostics.Count, string.Join(Environment.NewLine, test.Diagnostics.Select(static d => d.Message)));
+            Assert.AreEqual("from-os-env", JsonDocument.Parse(File.ReadAllText(capture)).RootElement.GetProperty("args")[0].GetString());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("workspaceFolder", previous);
+        }
+    }
+
+    [TestMethod]
+    public async Task McpPlugin_PropagatesWorktreeWorkspaceAndProjectlessGlobalScopeToRunsAndCommands()
+    {
+        // Worktree session: reads .alta/mcp.json and policy from mainProject, but resolves ${workspaceFolder} to worktree.
+        // Global session (IsGlobalScope = true): ignores SelectedProjectPath/WorkingDirectory and reports workspace_folder_required.
+        using var mainProject = TempDirectory.Create();
+        using var worktree = TempDirectory.Create();
+        var worktreeGlobalArgs = Path.Combine(worktree.Path, "worktree-global-args.json");
+        var worktreeProjectArgs = Path.Combine(worktree.Path, "worktree-project-args.json");
+
+        var globalPath = McpConfigDiscovery.GetGlobalConfigPath(_home.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+        File.WriteAllText(globalPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["global-ws"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string> { ["MCP_TEST_ARGS_FILE"] = worktreeGlobalArgs },
+                },
+            },
+        }));
+        var projectPath = McpConfigDiscovery.GetProjectConfigPath(mainProject.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(projectPath)!);
+        File.WriteAllText(projectPath, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["project-ws"] = new
+                {
+                    command = "dotnet",
+                    args = new[] { TinyServerAssemblyPath, "${workspaceFolder}" },
+                    env = new Dictionary<string, string> { ["MCP_TEST_ARGS_FILE"] = worktreeProjectArgs },
+                },
+            },
+        }));
+
+        await using var plugin = new McpPlugin(createPresentation: null, _home.Path);
+        var beforeWorktree = new PluginBeforeAgentRunContext
+        {
+            Plugin = CreatePluginDescriptor(),
+            Services = NoopPluginServices.Create(),
+            SessionId = "worktree-session",
+            ProjectPath = mainProject.Path,
+            WorkspaceDirectory = worktree.Path,
+        };
+        await plugin.OnBeforeAgentRunAsync(beforeWorktree, CancellationToken.None);
+
+        // Running `alta mcp tool search` for the worktree session sees project-ws (from mainProject) and resolves
+        // ${workspaceFolder} to worktree for BOTH global-ws and project-ws!
+        var contribution = plugin.GetAltaCommands().Single();
+        async Task<(int ExitCode, string Stdout)> RunMcpAsync(string sessionId, string? workingDir, params string[] args)
+        {
+            var stdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var stderr = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var context = CreateAltaContext(stdout, stderr, workingDir, sessionId);
+            var app = new XenoAtom.CommandLine.CommandApp("alta", "test") { contribution.CreateCommandNode(context) };
+            var code = await app.RunAsync(["mcp", .. args], new XenoAtom.CommandLine.CommandRunConfig { Out = TextWriter.Null, Error = stderr });
+            return (code, stdout.ToString());
+        }
+
+        var (wtCode, wtOut) = await RunMcpAsync("worktree-session", mainProject.Path, "tool", "search");
+        Assert.AreEqual(0, wtCode, wtOut);
+        Assert.AreEqual(worktree.Path, JsonDocument.Parse(File.ReadAllText(worktreeGlobalArgs)).RootElement.GetProperty("args")[0].GetString());
+        Assert.AreEqual(worktree.Path, JsonDocument.Parse(File.ReadAllText(worktreeProjectArgs)).RootElement.GetProperty("args")[0].GetString());
+
+        // Real global session (IsGlobalScope = true) must NOT inherit mainProject even when WorkingDirectory is set.
+        var beforeGlobal = new PluginBeforeAgentRunContext
+        {
+            Plugin = CreatePluginDescriptor(),
+            Services = NoopPluginServices.Create(),
+            SessionId = "global-session",
+            ProjectPath = null,
+            WorkspaceDirectory = null,
+            IsGlobalScope = true,
+        };
+        await plugin.OnBeforeAgentRunAsync(beforeGlobal, CancellationToken.None);
+
+        var (listCode, listOut) = await RunMcpAsync("global-session", mainProject.Path, "list");
+        Assert.AreEqual(0, listCode, listOut);
+        StringAssert.Contains(listOut, "\"server\":\"global-ws\"");
+        Assert.IsFalse(listOut.Contains("\"server\":\"project-ws\"", StringComparison.Ordinal), "Global session must not pick up project servers from fallback WorkingDirectory.");
+
+        var (_, searchOut) = await RunMcpAsync("global-session", mainProject.Path, "tool", "search", "--server", "global-ws");
+        StringAssert.Contains(searchOut, "workspace_folder_required");
+    }
+
+    private static string CreateExecutableCopy(string projectDirectory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var script = Path.Combine(projectDirectory, "run-tiny.cmd");
+            File.WriteAllText(script, "@echo off\r\ndotnet %*\r\n");
+            return script;
+        }
+        else
+        {
+            var script = Path.Combine(projectDirectory, "run-tiny.sh");
+            File.WriteAllText(script, "#!/bin/sh\nexec dotnet \"$@\"\n");
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return script;
+        }
+    }
+
+    [TestMethod]
     public async Task Search_ReturnsDiagnosticWhenEnvironmentVariableReferenceIsMissing()
     {
         using var project = TempDirectory.Create();

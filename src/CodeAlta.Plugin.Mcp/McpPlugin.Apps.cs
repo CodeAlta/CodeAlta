@@ -187,10 +187,12 @@ public sealed partial class McpPlugin
             return new McpAppResult<T>(null, "apps_not_shown", "This host does not show the views of MCP servers.");
         }
 
+        var hasScope = _activationState.TryGetSessionScope(McpActivationState.ResolveScopeKey(request.SessionId, null), out var sessionProject, out var sessionWorkspace);
         var runtimeRequest = new McpRuntimeRequest
         {
-            // The project the session's runs gave: the connection the model's calls use is the one the view talks to.
-            ProjectDirectory = _activationState.GetProjectDirectory(McpActivationState.ResolveScopeKey(request.SessionId, null)) ?? request.ProjectDirectory,
+            // The project and workspace the session's runs gave: the connection the model's calls use is the one the view talks to.
+            ProjectDirectory = hasScope ? sessionProject : request.ProjectDirectory,
+            WorkspaceDirectory = hasScope ? sessionWorkspace : request.ProjectDirectory,
             Home = _home,
             SpaceId = request.SpaceId,
             Environment = await SessionEnvironmentAsync(request.SessionId, cancellationToken).ConfigureAwait(false),

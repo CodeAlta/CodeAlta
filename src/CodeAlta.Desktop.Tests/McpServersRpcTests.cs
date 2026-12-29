@@ -873,6 +873,44 @@ public sealed class McpServersRpcTests
         return events;
     }
 
+    [TestMethod]
+    public async Task GlobalServerWithWorkspacePlaceholders_RoundTripsThroughSaveAndList_AndFailsTestCleanlyWithoutProject()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var saved = await fixture.Service.SaveAsync(new(Epoch, null, "Global", null, null, new(
+            "myserver", "Stdio", "myserver", ["${workspaceFolder}", "--name", "${workspaceFolderBasename}", "--home", "${userHome}"],
+            "${workspaceFolder}", null, [new("PROJECT_ROOT", "${workspaceFolder}")], null, true)), default);
+        Assert.AreEqual("ok", saved.Status, saved.Message);
+
+        // Saving in global scope preserves placeholders verbatim on disk.
+        var stored = Server(fixture.GlobalJson, "myserver");
+        CollectionAssert.AreEqual(
+            new[] { "${workspaceFolder}", "--name", "${workspaceFolderBasename}", "--home", "${userHome}" },
+            stored["args"]!.AsArray().Select(static v => (string?)v).ToArray());
+        Assert.AreEqual("${workspaceFolder}", (string?)stored["cwd"]);
+        Assert.AreEqual("${workspaceFolder}", (string?)stored["env"]!["PROJECT_ROOT"]);
+
+        // Listing in both global (no project) and project scope returns the definition with verbatim placeholders.
+        var globalList = await fixture.Service.ListAsync(new(Epoch, null), default);
+        Assert.AreEqual("ok", globalList.Status);
+        var globalEntry = globalList.Servers.Single(s => s.Key == "myserver");
+        CollectionAssert.AreEqual(
+            new[] { "${workspaceFolder}", "--name", "${workspaceFolderBasename}", "--home", "${userHome}" },
+            globalEntry.Arguments.ToArray());
+        Assert.AreEqual("${workspaceFolder}", globalEntry.WorkingDirectory);
+
+        var projectList = await fixture.Service.ListAsync(new(Epoch, fixture.Project.Id), default);
+        Assert.AreEqual("ok", projectList.Status);
+        var projectEntry = projectList.Servers.Single(s => s.Key == "myserver");
+        CollectionAssert.AreEqual(globalEntry.Arguments.ToArray(), projectEntry.Arguments.ToArray());
+
+        // Testing a workspace-scoped global server without a project fails cleanly with a clear diagnostic.
+        var testWithoutProject = await fixture.Service.TestAsync(new(Epoch, null, "Global", "myserver"), default);
+        Assert.AreEqual("test_failed", testWithoutProject.Status);
+        StringAssert.Contains(testWithoutProject.Detail, "without a project folder");
+        StringAssert.Contains(testWithoutProject.Detail, "${workspaceFolder}");
+    }
+
     private static McpServerEdit Stdio(string key) => new(key, "Stdio", "npx", [], null, null, [], null, true);
 
     private static JsonObject Servers(string path) => JsonNode.Parse(File.ReadAllText(path))!["mcpServers"]!.AsObject();

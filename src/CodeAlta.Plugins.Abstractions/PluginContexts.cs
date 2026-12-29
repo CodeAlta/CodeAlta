@@ -209,6 +209,18 @@ public abstract class PluginOperationContext
     /// <summary>Gets the project path, when known.</summary>
     public string? ProjectPath { get; init; }
 
+    /// <summary>
+    /// Gets the active workspace directory for the operation when it differs from <see cref="ProjectPath"/>
+    /// (for example, a git worktree checkout), or <see langword="null"/> when <see cref="ProjectPath"/> is already the workspace folder.
+    /// </summary>
+    public string? WorkspaceDirectory { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the operation explicitly runs in a projectless global session, so plugins must not
+    /// fall back to a selected project path.
+    /// </summary>
+    public bool IsGlobalScope { get; init; }
+
     /// <summary>Gets the session identifier, when known.</summary>
     public string? SessionId { get; init; }
 

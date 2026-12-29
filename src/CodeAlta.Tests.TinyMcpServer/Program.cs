@@ -36,6 +36,12 @@ if (!string.IsNullOrWhiteSpace(settings.StartDirectory))
     File.WriteAllText(Path.Combine(settings.StartDirectory, $"{Environment.ProcessId}-{Guid.NewGuid():N}.start"), string.Empty);
 }
 
+if (Environment.GetEnvironmentVariable("MCP_TEST_ARGS_FILE") is { Length: > 0 } argsFile)
+{
+    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(argsFile))!);
+    File.WriteAllText(argsFile, JsonSerializer.Serialize(new { cwd = Environment.CurrentDirectory, args }));
+}
+
 if (!string.IsNullOrWhiteSpace(settings.StderrLine))
 {
     Console.Error.WriteLine(settings.StderrLine);

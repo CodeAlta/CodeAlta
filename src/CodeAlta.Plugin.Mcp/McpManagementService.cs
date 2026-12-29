@@ -125,6 +125,12 @@ public sealed record McpManagementRequest
     /// <summary>Gets the project directory whose <c>.alta</c> configuration should be included.</summary>
     public string? ProjectDirectory { get; init; }
 
+    /// <summary>
+    /// Gets the active workspace directory (such as an active git worktree) used to resolve workspace-scoped
+    /// placeholders and caches when it differs from <see cref="ProjectDirectory"/>; <see langword="null"/> defaults to <see cref="ProjectDirectory"/>.
+    /// </summary>
+    public string? WorkspaceDirectory { get; init; }
+
     /// <summary>Gets the user home directory override, primarily for tests.</summary>
     public string? UserHomeDirectory { get; init; }
 
@@ -523,6 +529,9 @@ public sealed record McpManagementSnapshot
     /// <summary>Gets the selected project directory, when available.</summary>
     public string? ProjectDirectory { get; init; }
 
+    /// <summary>Gets the active workspace directory (for example, a git worktree), when it differs from <see cref="ProjectDirectory"/>.</summary>
+    public string? WorkspaceDirectory { get; init; }
+
     /// <summary>Gets the fixed JSON configuration sources of CodeAlta, the ones it writes.</summary>
     public IReadOnlyList<McpManagementConfigSourceSnapshot> Sources { get; init; } = [];
 
@@ -740,6 +749,7 @@ public sealed class McpManagementService
         request ??= new McpManagementRequest();
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
+        var workspaceDirectory = NormalizeProjectDirectory(request.WorkspaceDirectory) ?? projectDirectory;
         var inherited = InheritedFolders(request, projectDirectory);
         var configSnapshot = _discovery.Discover(new McpConfigPathOptions
         {
@@ -754,10 +764,11 @@ public sealed class McpManagementService
         var (policy, policyDiagnostic) = LoadPolicy(globalPolicyPath, inherited, projectPolicyPath);
         var sources = configSnapshot.Sources.Select(MapSource).ToArray();
         var externalSources = configSnapshot.ExternalSources.Select(MapSource).ToArray();
-        var servers = BuildServers(configSnapshot, policy, [.. sources, .. externalSources], request.Home, inherited);
+        var servers = BuildServers(configSnapshot, policy, [.. sources, .. externalSources], request.Home, workspaceDirectory, inherited);
         var snapshot = new McpManagementSnapshot
         {
             ProjectDirectory = projectDirectory,
+            WorkspaceDirectory = workspaceDirectory,
             Sources = sources,
             ExternalSources = externalSources,
             Servers = servers,
@@ -769,7 +780,7 @@ public sealed class McpManagementService
 
         lock (_syncRoot)
         {
-            _lastRequest = request with { ProjectDirectory = projectDirectory };
+            _lastRequest = request with { ProjectDirectory = projectDirectory, WorkspaceDirectory = workspaceDirectory };
             _cachedSnapshot = snapshot;
         }
 
@@ -1124,9 +1135,11 @@ public sealed class McpManagementService
         request ??= _lastRequest;
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
-        var normalizedRequest = request with { ProjectDirectory = projectDirectory };
+        var workspaceDirectory = NormalizeProjectDirectory(request.WorkspaceDirectory) ?? projectDirectory;
+        var normalizedRequest = request with { ProjectDirectory = projectDirectory, WorkspaceDirectory = workspaceDirectory };
         var snapshot = CachedSnapshot;
-        if (snapshot is null || !string.Equals(snapshot.ProjectDirectory, projectDirectory, StringComparison.Ordinal))
+        if (snapshot is null || !string.Equals(snapshot.ProjectDirectory, projectDirectory, StringComparison.Ordinal)
+            || !string.Equals(snapshot.WorkspaceDirectory, workspaceDirectory, StringComparison.Ordinal))
         {
             RefreshSnapshot(normalizedRequest);
         }
@@ -1139,6 +1152,7 @@ public sealed class McpManagementService
                 new McpRuntimeRequest
                 {
                     ProjectDirectory = projectDirectory,
+                    WorkspaceDirectory = workspaceDirectory,
                     Home = normalizedRequest.Home,
                 },
                 serverKey.Trim(),
@@ -1182,7 +1196,8 @@ public sealed class McpManagementService
             return new McpOAuthTokenStatus { Server = serverKey.Trim(), HasToken = false };
         }
 
-        return GetOAuthStatus(effective.Definition, request.Home);
+        var workspaceDirectory = NormalizeProjectDirectory(request.WorkspaceDirectory) ?? NormalizeProjectDirectory(request.ProjectDirectory);
+        return GetOAuthStatus(effective.Definition, request.Home, workspaceDirectory);
     }
 
     /// <summary>
@@ -1223,6 +1238,7 @@ public sealed class McpManagementService
         request ??= _lastRequest;
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
+        var workspaceDirectory = NormalizeProjectDirectory(request.WorkspaceDirectory) ?? projectDirectory;
         var effective = ResolveEffectiveServer(serverKey.Trim(), request with { ProjectDirectory = projectDirectory });
         if (effective is null)
         {
@@ -1249,6 +1265,7 @@ public sealed class McpManagementService
             new McpRuntimeRequest
             {
                 ProjectDirectory = projectDirectory,
+                WorkspaceDirectory = workspaceDirectory,
                 Home = request.Home,
                 ForceOAuth = true,
                 AllowOAuthBrowserLogin = true,
@@ -1289,6 +1306,7 @@ public sealed class McpManagementService
         request ??= _lastRequest;
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
+        var workspaceDirectory = NormalizeProjectDirectory(request.WorkspaceDirectory) ?? projectDirectory;
         var effective = ResolveEffectiveServer(serverKey.Trim(), request with { ProjectDirectory = projectDirectory });
         if (effective is null)
         {
@@ -1315,6 +1333,7 @@ public sealed class McpManagementService
             new McpRuntimeRequest
             {
                 ProjectDirectory = projectDirectory,
+                WorkspaceDirectory = workspaceDirectory,
                 Home = request.Home,
                 ForceOAuth = true,
                 AllowOAuthBrowserLogin = true,
@@ -1348,7 +1367,8 @@ public sealed class McpManagementService
             return false;
         }
 
-        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(request.Home, effective.Definition.Key, effective.Definition.Url));
+        var workspaceDirectory = NormalizeProjectDirectory(request.WorkspaceDirectory) ?? NormalizeProjectDirectory(request.ProjectDirectory);
+        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(request.Home, effective.Definition, workspaceDirectory));
         var existed = cache.Exists;
         cache.Delete();
         RefreshSnapshot(request);
@@ -1567,6 +1587,7 @@ public sealed class McpManagementService
         McpPolicyOptions policy,
         IReadOnlyList<McpManagementConfigSourceSnapshot> sources,
         McpHome home,
+        string? workspaceDirectory,
         IReadOnlyList<string> inherited)
     {
         var rows = new List<McpManagementServerSnapshot>();
@@ -1590,12 +1611,12 @@ public sealed class McpManagementService
 
         foreach (var server in configSnapshot.EffectiveServers)
         {
-            rows.Add(MapServer(server, policy, McpManagementServerState.Configured, home));
+            rows.Add(MapServer(server, policy, McpManagementServerState.Configured, home, workspaceDirectory));
         }
 
         foreach (var shadowed in configSnapshot.ShadowedServers)
         {
-            rows.Add(MapShadowedServer(shadowed, policy, home));
+            rows.Add(MapShadowedServer(shadowed, policy, home, workspaceDirectory));
         }
 
         foreach (var skipped in configSnapshot.ExternalSources.SelectMany(static source => source.SkippedServers))
@@ -1636,13 +1657,13 @@ public sealed class McpManagementService
             .ToArray();
     }
 
-    private static McpManagementServerSnapshot MapServer(McpEffectiveServer effective, McpPolicyOptions policy, McpManagementServerState defaultState, McpHome home)
+    private static McpManagementServerSnapshot MapServer(McpEffectiveServer effective, McpPolicyOptions policy, McpManagementServerState defaultState, McpHome home, string? workspaceDirectory)
     {
         var definition = effective.Definition;
         policy.Servers.TryGetValue(definition.Key, out var serverPolicy);
         var policyEnabled = serverPolicy?.Enabled ?? policy.Enabled;
         var state = policyEnabled ? defaultState : McpManagementServerState.Disabled;
-        var oauthStatus = GetOAuthStatus(definition, home);
+        var oauthStatus = GetOAuthStatus(definition, home, workspaceDirectory);
         return new McpManagementServerSnapshot
         {
             Key = definition.Key,
@@ -1686,14 +1707,14 @@ public sealed class McpManagementService
         };
     }
 
-    private static McpManagementServerSnapshot MapShadowedServer(McpShadowedServer shadowed, McpPolicyOptions policy, McpHome home)
+    private static McpManagementServerSnapshot MapShadowedServer(McpShadowedServer shadowed, McpPolicyOptions policy, McpHome home, string? workspaceDirectory)
     {
         var definition = shadowed.Definition;
         var winner = shadowed.OverriddenBy;
         // The wording of a global definition under a project one is the one this had before other files were read.
         var byProject = definition.SourceScope == McpConfigScope.Global && winner.SourceScope == McpConfigScope.Project;
         policy.Servers.TryGetValue(definition.Key, out var serverPolicy);
-        var oauthStatus = GetOAuthStatus(definition, home);
+        var oauthStatus = GetOAuthStatus(definition, home, workspaceDirectory);
         return new McpManagementServerSnapshot
         {
             Key = definition.Key,
@@ -1767,14 +1788,14 @@ public sealed class McpManagementService
             _ => McpConfigOrigin.CodeAlta,
         };
 
-    private static McpOAuthTokenStatus GetOAuthStatus(McpServerDefinition definition, McpHome home)
+    private static McpOAuthTokenStatus GetOAuthStatus(McpServerDefinition definition, McpHome home, string? workspaceDirectory)
     {
         if (definition.Transport != McpTransportKind.Http)
         {
             return new McpOAuthTokenStatus { Server = definition.Key, HasToken = false };
         }
 
-        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url), definition.OAuth?.ClientId);
+        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition, workspaceDirectory), definition.OAuth?.ClientId);
         try
         {
             // A snapshot is built synchronously: the file is read so, without blocking on an asynchronous read.

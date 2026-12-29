@@ -187,6 +187,64 @@ public sealed class PluginOrchestrationBridgeTests
     }
 
     [TestMethod]
+    public async Task AugmentRunAsync_PropagatesWorktreeWorkspaceAndGlobalScopeFromSessionExecutionPolicy()
+    {
+        var registry = new PluginContributionRegistry();
+        var started = await new PluginRuntimeActivator(registry).ActivateAsync(CreateDiscovered<ScopeCapturePlugin>(), null, null,
+            new PluginActivationOptions { HostInfo = CreateHeadlessHostInfo() });
+        await using var active = started.ActivePlugin!;
+        var plugin = (ScopeCapturePlugin)active.Instance!;
+        var bridge = new PluginOrchestrationBridge(new PluginContributionAdapterService(registry), () => [active]);
+
+        var projectRoot = Path.Combine(Path.GetTempPath(), "CodeAlta-bridge-project-" + Guid.NewGuid().ToString("N"));
+        var worktreeRoot = Path.Combine(Path.GetTempPath(), "CodeAlta-bridge-worktree-" + Guid.NewGuid().ToString("N"));
+        var globalRoot = Path.Combine(Path.GetTempPath(), "CodeAlta-bridge-global-" + Guid.NewGuid().ToString("N"));
+        var project = new CodeAlta.Catalog.ProjectDescriptor { Id = "proj-1", ProjectPath = projectRoot };
+        var worktreeSession = new CodeAlta.Catalog.SessionViewDescriptor
+        {
+            SessionId = "wt-1",
+            Kind = CodeAlta.Catalog.SessionViewKind.ProjectSession,
+            ProjectRef = project.Id,
+            WorkingDirectory = projectRoot,
+            WorktreeDirectory = worktreeRoot,
+            ProviderId = "local",
+            ProviderKey = "local",
+        };
+        var wtRequest = SessionExecutionPolicy.CaptureSession(worktreeSession, project, globalRoot, default, null, null, null);
+        var wtOptions = SessionExecutionPolicy.BuildOptions(
+            wtRequest, null,
+            static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            null, null, null, null, worktreeRoot);
+
+        var wtRun = await bridge.AugmentRunAsync(wtOptions, AgentInput.Text("hello"), project.Id, worktreeSession.SessionId);
+        Assert.AreEqual(projectRoot, plugin.LastProjectPath);
+        Assert.AreEqual(worktreeRoot, plugin.LastWorkspaceDirectory);
+        Assert.IsFalse(plugin.LastIsGlobalScope);
+        Assert.AreEqual(worktreeRoot, wtRun.ExecutionOptions.WorkspaceDirectory);
+        Assert.IsFalse(wtRun.ExecutionOptions.IsGlobalSession);
+
+        var globalSession = new CodeAlta.Catalog.SessionViewDescriptor
+        {
+            SessionId = "glob-1",
+            Kind = CodeAlta.Catalog.SessionViewKind.GlobalSession,
+            WorkingDirectory = globalRoot,
+            ProviderId = "local",
+            ProviderKey = "local",
+        };
+        var globalRequest = SessionExecutionPolicy.CaptureSession(globalSession, null, globalRoot, default, null, null, null);
+        var globalOptions = SessionExecutionPolicy.BuildOptions(
+            globalRequest, null,
+            static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            null);
+
+        var globalRun = await bridge.AugmentRunAsync(globalOptions, AgentInput.Text("hello"), null, globalSession.SessionId);
+        Assert.IsNull(plugin.LastProjectPath);
+        Assert.IsNull(plugin.LastWorkspaceDirectory);
+        Assert.IsTrue(plugin.LastIsGlobalScope);
+        Assert.IsTrue(globalRun.ExecutionOptions.IsGlobalSession);
+    }
+
+    [TestMethod]
     public async Task RunCompactionAsync_ReturnsEmptyResultWhenNoCompactionContributionsApply()
     {
         var bridge = CreateBridge(new PluginContributionRegistry());
@@ -281,6 +339,21 @@ public sealed class PluginOrchestrationBridgeTests
             IsHeadless = true,
             HasInteractiveUi = false,
         };
+
+    public sealed class ScopeCapturePlugin : PluginBase
+    {
+        public string? LastProjectPath { get; private set; }
+        public string? LastWorkspaceDirectory { get; private set; }
+        public bool LastIsGlobalScope { get; private set; }
+
+        public override ValueTask<PluginBeforeAgentRunResult?> OnBeforeAgentRunAsync(PluginBeforeAgentRunContext context, CancellationToken cancellationToken = default)
+        {
+            LastProjectPath = context.ProjectPath;
+            LastWorkspaceDirectory = context.WorkspaceDirectory;
+            LastIsGlobalScope = context.IsGlobalScope;
+            return ValueTask.FromResult<PluginBeforeAgentRunResult?>(null);
+        }
+    }
 
     public sealed class RunAugmentationFixturePlugin : PluginBase
     {

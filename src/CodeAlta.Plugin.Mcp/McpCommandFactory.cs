@@ -32,8 +32,14 @@ internal sealed record McpCommandFactoryOptions
     // The variables of the identity of a session, which the servers of the session that calls are started with.
     public Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? SessionEnvironment { get; init; }
 
-    // The project the runs of the session that calls start its servers for; null to resolve it from the call.
+    // Whether the session's runs explicitly recorded its scope (distinguishing a projectless global session from an unknown scope).
+    public bool HasSessionScope { get; init; }
+
+    // The project the runs of the session that calls start its servers for; null to resolve it from the call (unless HasSessionScope is true).
     public string? SessionProjectDirectory { get; init; }
+
+    // The active workspace (such as a git worktree) of the calling session; null falls back to SessionProjectDirectory.
+    public string? SessionWorkspaceDirectory { get; init; }
 
     // What the skill commands keep, for a host that loads the skills of the servers; null for another host.
     public McpSkillServices? Skills { get; init; }
@@ -132,6 +138,7 @@ internal static class McpCommandFactory
             }
 
             var projectDirectory = ResolveProjectDirectory(context, options);
+            var workspaceDirectory = ResolveWorkspaceDirectory(context, options);
             var scopeKey = ResolveActivationScopeKey(context, projectDirectory);
             var request = await CreateRuntimeRequestAsync(context, options).ConfigureAwait(false);
             // The servers a sandboxed session activated before its sandbox are not started for it.
@@ -180,7 +187,7 @@ internal static class McpCommandFactory
             Action<string, string, string> recordUsed = (sessionId, server, tool) =>
                 activationState.RecordUsedTool(McpActivationState.ResolveScopeKey(sessionId, null), server, tool);
             var registered = context.RunTools?.Promote(
-                requested.Select(tool => McpPlugin.CreateAgentTool(tool, projectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment, groupDescription: null, recordUsed)).ToArray()) ?? [];
+                requested.Select(tool => McpPlugin.CreateAgentTool(tool, projectDirectory, workspaceDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment, groupDescription: null, recordUsed)).ToArray()) ?? [];
             context.RunTools?.KeepLoaded([.. serverKeys.Select(McpToolReference.OfServer), .. toolKeys.Select(static key => McpToolReference.OfTool(key.Server, key.Tool))]);
             var availableNow = context.RunTools is { } runTools && requested.Length > 0 && requested.All(tool => runTools.IsDirect(tool.Alias));
             // What the servers of these tools say of them to the model: the run that activates them reads it here, the next
@@ -225,9 +232,10 @@ internal static class McpCommandFactory
             // A session lists the servers of its space.
             var spaceId = await SourceSpaceAsync(context).ConfigureAwait(false);
             var policy = spaceId is null ? null : LoadPolicy(context, options);
+            var workspaceDirectory = ResolveWorkspaceDirectory(context, options);
             foreach (var server in snapshot.EffectiveServers.Where(server => policy?.IsServerInSpace(server.Definition.Key, spaceId) != false))
             {
-                WriteRecord(context.Stdout, await CreateServerRecordAsync("alta.mcp.server", context, server, options.Home).ConfigureAwait(false));
+                WriteRecord(context.Stdout, await CreateServerRecordAsync("alta.mcp.server", context, server, options.Home, workspaceDirectory).ConfigureAwait(false));
             }
 
             return 0;
@@ -266,9 +274,10 @@ internal static class McpCommandFactory
         command.Add(async (_, _) =>
         {
             var snapshot = await DiscoverVisibleAsync(context, options).ConfigureAwait(false);
+            var workspaceDirectory = ResolveWorkspaceDirectory(context, options);
             foreach (var effective in snapshot.EffectiveServers.Where(item => string.IsNullOrWhiteSpace(server) || string.Equals(item.Definition.Key, server, StringComparison.Ordinal)))
             {
-                WriteRecord(context.Stdout, await CreateOAuthStatusRecordAsync(context, effective.Definition, options.Home).ConfigureAwait(false));
+                WriteRecord(context.Stdout, await CreateOAuthStatusRecordAsync(context, effective.Definition, options.Home, workspaceDirectory).ConfigureAwait(false));
             }
 
             return 0;
@@ -367,7 +376,7 @@ internal static class McpCommandFactory
                 return WriteError(context, "unsupported_transport", $"MCP server '{serverKey}' does not use HTTP/SSE transport; OAuth tokens are only available for remote HTTP MCP servers.");
             }
 
-            var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(options.Home, definition.Key, definition.Url));
+            var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(options.Home, definition, ResolveWorkspaceDirectory(context, options)));
             var existed = cache.Exists;
             cache.Delete();
             WriteRecord(context.Stdout, new
@@ -607,9 +616,10 @@ internal static class McpCommandFactory
 
             WriteSkippedServers(context, snapshot, "all");
 
+            var workspaceDirectory = ResolveWorkspaceDirectory(context, options);
             foreach (var server in effective)
             {
-                WriteRecord(context.Stdout, await CreateServerRecordAsync("alta.mcp.status.server", context, server, options.Home).ConfigureAwait(false));
+                WriteRecord(context.Stdout, await CreateServerRecordAsync("alta.mcp.status.server", context, server, options.Home, workspaceDirectory).ConfigureAwait(false));
             }
 
             return 0;
@@ -959,10 +969,16 @@ internal static class McpCommandFactory
 
     // A session's call uses the project of the session's runs, which their servers were started for.
     internal static string? ResolveProjectDirectory(PluginAltaCommandContext context, McpCommandFactoryOptions options)
-        => options.SessionProjectDirectory ?? McpPlugin.ResolveProjectPath(
-            context.Services.Workspace.SelectedProjectPath,
-            context.ScopeProjectPath,
-            context.WorkingDirectory);
+        => options.HasSessionScope ? options.SessionProjectDirectory
+            : options.SessionProjectDirectory ?? McpPlugin.ResolveProjectPath(
+                context.Services.Workspace.SelectedProjectPath,
+                context.ScopeProjectPath,
+                context.WorkingDirectory);
+
+    // The active execution workspace (worktree when in a worktree, project folder otherwise, or null in a global session).
+    internal static string? ResolveWorkspaceDirectory(PluginAltaCommandContext context, McpCommandFactoryOptions options)
+        => options.HasSessionScope ? options.SessionWorkspaceDirectory
+            : options.SessionWorkspaceDirectory ?? ResolveProjectDirectory(context, options);
 
     internal static string ResolveActivationScopeKey(PluginAltaCommandContext context, string? projectDirectory)
         => McpActivationState.ResolveScopeKey(
@@ -975,6 +991,7 @@ internal static class McpCommandFactory
         {
             Home = options.Home,
             ProjectDirectory = ResolveProjectDirectory(context, options),
+            WorkspaceDirectory = ResolveWorkspaceDirectory(context, options),
             SpaceId = await SourceSpaceAsync(context).ConfigureAwait(false),
             Environment = options.SessionEnvironment is { } environment && !string.IsNullOrWhiteSpace(context.SourceSessionId)
                 ? await environment(context.SourceSessionId, context.CancellationToken).ConfigureAwait(false)
@@ -1205,11 +1222,11 @@ internal static class McpCommandFactory
     private static bool ShouldEmitEffective(McpEffectiveServer effective, string scope)
         => scope == "all" || string.Equals(scope, FormatScope(effective.Definition.SourceScope), StringComparison.OrdinalIgnoreCase);
 
-    private static async ValueTask<object> CreateServerRecordAsync(string type, PluginAltaCommandContext context, McpEffectiveServer server, McpHome home)
+    private static async ValueTask<object> CreateServerRecordAsync(string type, PluginAltaCommandContext context, McpEffectiveServer server, McpHome home, string? workspaceDirectory = null)
     {
         var definition = server.Definition;
         var tokenStatus = definition.Transport == McpTransportKind.Http
-            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url), definition.OAuth?.ClientId).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
+            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition, workspaceDirectory), definition.OAuth?.ClientId).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
             : null;
         return new
         {
@@ -1238,10 +1255,10 @@ internal static class McpCommandFactory
         };
     }
 
-    private static async ValueTask<object> CreateOAuthStatusRecordAsync(PluginAltaCommandContext context, McpServerDefinition definition, McpHome home)
+    private static async ValueTask<object> CreateOAuthStatusRecordAsync(PluginAltaCommandContext context, McpServerDefinition definition, McpHome home, string? workspaceDirectory = null)
     {
         var status = definition.Transport == McpTransportKind.Http
-            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url), definition.OAuth?.ClientId).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
+            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition, workspaceDirectory), definition.OAuth?.ClientId).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
             : new McpOAuthTokenStatus { Server = definition.Key, HasToken = false };
         return new
         {

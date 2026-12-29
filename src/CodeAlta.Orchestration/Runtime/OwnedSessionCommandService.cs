@@ -539,7 +539,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         var policy = SessionExecutionPolicy.CapturePreferred(provider.ProviderId, directory,
             project is null ? [] : [directory], project, provider.DefaultModelId, provider.DefaultReasoningEffort, resolvedPrompt, sessionKind);
         var options = SessionExecutionPolicy.BuildOptions(policy, ToolsFor(null, project, worktreeDirectory ?? directory, provider.ProviderId.Value, provider.DefaultModelId, sessionOptions),
-            _runtime.Permissions.OwnedDefaultPermissionHandler, _runtime.Permissions.OwnedDefaultUserInputHandler, permissionMode, AgentSessionOptions.Stored(sessionOptions), normalizedMemoryMode);
+            _runtime.Permissions.OwnedDefaultPermissionHandler, _runtime.Permissions.OwnedDefaultUserInputHandler, permissionMode, AgentSessionOptions.Stored(sessionOptions), normalizedMemoryMode,
+            project is null ? null : worktreeDirectory ?? directory);
         return Plugins is null ? Create(options) : CreateWithPluginsAsync(Plugins, options);
 
         Task<SessionViewDescriptor> Create(SessionExecutionOptions options)
@@ -1320,11 +1321,13 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             // The options as they are at this send: a change since the last one gives other tools, and the session is
             // attached again with the instructions they decide.
             session.Options = AgentSessionOptions.Stored(await _runtime.GetSessionOptionsAsync(session.SessionId, operation.Execution.Token).ConfigureAwait(false));
+            var workspace = project is null ? null : WorkFolder(session, project);
             var options = SessionExecutionPolicy.BuildOptions(
-                policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId,
+                policy, ToolsFor(session.SessionId, project, workspace ?? _catalog.GlobalRoot, session.ResolvedProviderKey, modelId,
                     session.Options, spaces),
                 _runtime.Permissions.OwnedDefaultPermissionHandler,
-                _runtime.Permissions.OwnedDefaultUserInputHandler);
+                _runtime.Permissions.OwnedDefaultUserInputHandler,
+                permissionMode: null, sessionOptions: null, memoryMode: null, workspaceDirectory: workspace);
             // The space decides which plugins apply to the session.
             var spaceId = Plugins is null ? null
                 : (await _runtime.ResolveSpaceAsync(session.SpaceId, project, operation.Execution.Token).ConfigureAwait(false)).Id;

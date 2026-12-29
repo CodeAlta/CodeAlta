@@ -223,11 +223,13 @@ public sealed partial class OwnedSessionCommandService
         // Match normal sends: resolve the space tool filter and fresh session options so the reattached session gets the same tools.
         var spaces = SessionTools is null ? null : await _runtime.GetSpaceFilterAsync(session.SpaceId, project, CancellationToken.None).ConfigureAwait(false);
         session.Options = AgentSessionOptions.Stored(await _runtime.GetSessionOptionsAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false));
+        var workspace = project is null ? null : WorkFolder(session, project);
         var options = SessionExecutionPolicy.BuildOptions(
-            policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId,
+            policy, ToolsFor(session.SessionId, project, workspace ?? _catalog.GlobalRoot, session.ResolvedProviderKey, modelId,
                 session.Options, spaces),
             _runtime.Permissions.OwnedDefaultPermissionHandler,
-            _runtime.Permissions.OwnedDefaultUserInputHandler);
+            _runtime.Permissions.OwnedDefaultUserInputHandler,
+            permissionMode: null, sessionOptions: null, memoryMode: null, workspaceDirectory: workspace);
         if (Plugins is not null)
             options = await Plugins.AugmentAttachmentAsync(options, session.ProjectRef, session.SessionId,
                 (await _runtime.ResolveSpaceAsync(session.SpaceId, project, CancellationToken.None).ConfigureAwait(false)).Id, CancellationToken.None).ConfigureAwait(false);

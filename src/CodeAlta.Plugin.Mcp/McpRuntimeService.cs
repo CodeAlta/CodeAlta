@@ -21,6 +21,15 @@ internal sealed record McpRuntimeRequest
 {
     public string? ProjectDirectory { get; init; }
 
+    // Effective execution workspace (such as an active git worktree) used for ${workspaceFolder} and
+    // ${workspaceFolderBasename} when it differs from ProjectDirectory; null defaults to ProjectDirectory.
+    public string? WorkspaceDirectory { get; init; }
+
+    internal string? EffectiveWorkspaceDirectory
+        => !string.IsNullOrWhiteSpace(WorkspaceDirectory) ? Path.GetFullPath(WorkspaceDirectory)
+            : !string.IsNullOrWhiteSpace(ProjectDirectory) ? Path.GetFullPath(ProjectDirectory)
+            : null;
+
     public string? UserHomeDirectory { get; init; }
 
     // The CodeAlta root in place of <home>/.alta (McpHome.CodeAltaRoot).
@@ -900,6 +909,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var automatic = new HashSet<string>(StringComparer.Ordinal);
         var cache = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home));
         var remaining = Math.Max(0, policy.DirectToolThreshold);
+        var workspaceDirectory = WorkspaceOf(context);
         foreach (var effective in context.Config.EffectiveServers.OrderBy(static server => server.Definition.Key, StringComparer.Ordinal))
         {
             var key = effective.Definition.Key;
@@ -911,8 +921,15 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             var activate = serverPolicy?.Activate == true || hostActivations?.Contains(key, StringComparer.Ordinal) == true;
             if (activate) automatic.Add(key);
 
+            // A workspace-dependent server without an active workspace cannot reuse any cached listing.
+            if (workspaceDirectory is null && McpExternalVariables.UsesWorkspaceFolder(effective.Definition))
+            {
+                visible.Add(new McpCachedServer(key, McpCachedServerStatus.Uncached));
+                continue;
+            }
+
             // Unlike a search, the directory cannot refresh a list. An unchanged list keeps its original ListedAt.
-            if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition)) is not { } list)
+            if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition, workspaceDirectory, context.Request.Home)) is not { } list)
             {
                 visible.Add(new McpCachedServer(key, McpCachedServerStatus.Uncached));
                 continue;
@@ -988,11 +1005,14 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     {
         var key = effective.Definition.Key;
         if (!context.Policy.IsServerInSpace(key, context.Request.SpaceId) || !IsServerEnabled(context.Policy, key, out var serverPolicy)) return null;
+        var workspaceDirectory = WorkspaceOf(context);
+        if (workspaceDirectory is null && McpExternalVariables.UsesWorkspaceFolder(effective.Definition)) return null;
+        var userHome = McpExternalVariables.UserHomeOf(context.Request.Home);
         // The list answers only for a start with the same values: the same variables and headers, the same session variables.
-        if (!TryExpandConnectionFields(effective.Definition, ProjectOf(context), ReaderOf(context.Request, effective.Definition), out var definition, out _)) return null;
+        if (!TryExpandConnectionFields(effective.Definition, workspaceDirectory, userHome, ReaderOf(context.Request, effective.Definition), out var definition, out _)) return null;
         var serverAliasPart = context.ServerAliasParts.TryGetValue(key, out var aliasPart) ? aliasPart : SanitizeAliasPart(key);
-        var variant = VariantOf(definition, serverAliasPart, context.Request.Environment);
-        var list = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Read(key, McpToolListCache.Fingerprint(effective.Definition));
+        var variant = VariantOf(effective.Definition, definition, workspaceDirectory, userHome, serverAliasPart, context.Request.Environment);
+        var list = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Read(key, McpToolListCache.Fingerprint(effective.Definition, workspaceDirectory, context.Request.Home));
         if (list is null || list.Variant != variant || DateTimeOffset.UtcNow - list.ListedAt > CachedToolsLifetime || list.Tools.Any(static tool => tool.InputSchema is null)) return null;
         var instructions = MatchesInstructionsScope(list, effective.Definition, context) ? McpServerInstructions.Normalize(list.Instructions) : null;
         return ([.. list.Tools.Select(tool => HydrateCachedTool(list, tool, tool.InputSchema!.Value, GetToolDisabledReason(key, tool.Name, serverPolicy)))], instructions);
@@ -1008,9 +1028,23 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         };
 
     // The variant of a start: a server told that the host shows views may list other tools, so its list is another one.
-    private string VariantOf(McpServerDefinition definition, string serverAliasPart, CodeAlta.Agent.AgentProcessEnvironment? environment)
+    private string VariantOf(
+        McpServerDefinition rawDefinition,
+        McpServerDefinition expandedDefinition,
+        string? workspaceDirectory,
+        string userHome,
+        string serverAliasPart,
+        CodeAlta.Agent.AgentProcessEnvironment? environment)
     {
-        var startKey = CreateServerCacheKey(definition, serverAliasPart, environment);
+        var (_, resolveFolders, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(rawDefinition, workspaceDirectory);
+        var keyed = resolveFolders && (expandedDefinition.Env.Count > 0 || expandedDefinition.Headers.Count > 0)
+            ? expandedDefinition with
+            {
+                Env = McpExternalVariables.ResolveFolderValues(expandedDefinition.Env, resolveFolders: true, effectiveWorkspace, userHome),
+                Headers = McpExternalVariables.ResolveFolderValues(expandedDefinition.Headers, resolveFolders: true, effectiveWorkspace, userHome),
+            }
+            : expandedDefinition;
+        var startKey = CreateServerCacheKey(keyed, serverAliasPart, environment, WorkspaceScopeKey(rawDefinition, effectiveWorkspace));
         if (AdvertiseApps) startKey += "\0" + McpApps.ExtensionId;
         if (LoadsSkills) startKey += "\0" + McpSkills.ExtensionId;
         return McpToolListCache.VariantOf(startKey);
@@ -1130,8 +1164,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     {
         try
         {
-            new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Write(definition, tools, variant, instructions,
-                InstructionsScopeOf(definition, context.Request.Environment), ServerText(client.ServerInfo?.Title, 128), ServerText(client.ServerInfo?.Description, 300));
+            var workspaceDirectory = WorkspaceOf(context);
+            var fingerprint = McpToolListCache.Fingerprint(definition, workspaceDirectory, context.Request.Home);
+            new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Write(definition.Key, fingerprint, tools, variant, instructions,
+                InstructionsScopeOf(definition, context.Request.Environment, workspaceDirectory), ServerText(client.ServerInfo?.Title, 128), ServerText(client.ServerInfo?.Description, 300));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The cache is written at the next listing. */ }
     }
@@ -1140,19 +1176,38 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         => value is not null && McpPlugin.OneLine(value, maximum) is { Length: > 0 } text ? text : null;
 
     private static bool MatchesInstructionsScope(McpCachedToolList list, McpServerDefinition definition, RuntimeContext context)
-        => list.InstructionsScope is not null && list.InstructionsScope == InstructionsScopeOf(definition, context.Request.Environment);
+        => list.InstructionsScope is not null && list.InstructionsScope == InstructionsScopeOf(definition, context.Request.Environment, WorkspaceOf(context));
 
-    // What the instructions kept with a list answer for: the file that defines the server and, for a server CodeAlta starts,
-    // the identity it is started with. The key and the fingerprint of a list leave out the values of the variables and the
-    // headers, so two projects may share a list; what a server says to one is not said to the other. No secret is read for it.
+    // What the instructions kept with a list answer for: the file that defines the server, for a server CodeAlta starts
+    // the identity it is started with, and for a definition referencing workspace placeholders the resolved workspace folder.
+    // The key and the fingerprint of a list leave out the values of the variables and the headers, so two projects may share
+    // a list; what a server says to one is not said to the other. No secret is read for it.
     internal static string InstructionsScopeOf(McpServerDefinition definition, CodeAlta.Agent.AgentProcessEnvironment? environment)
-        => McpToolListCache.VariantOf(string.Join('\0', definition.SourcePath, definition.Transport == McpTransportKind.Stdio ? EnvironmentKey(environment) : string.Empty));
+        => InstructionsScopeOf(definition, environment, projectDirectory: null);
+
+    internal static string InstructionsScopeOf(McpServerDefinition definition, CodeAlta.Agent.AgentProcessEnvironment? environment, string? projectDirectory)
+    {
+        var envKey = definition.Transport == McpTransportKind.Stdio ? EnvironmentKey(environment) : string.Empty;
+        var (_, _, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(definition, string.IsNullOrWhiteSpace(projectDirectory) ? null : Path.GetFullPath(projectDirectory));
+        if (McpExternalVariables.UsesWorkspaceFolder(definition) && effectiveWorkspace is not null)
+        {
+            return McpToolListCache.VariantOf(string.Join('\0', definition.SourcePath, envKey, effectiveWorkspace));
+        }
+
+        return McpToolListCache.VariantOf(string.Join('\0', definition.SourcePath, envKey));
+    }
+
+    private static string? WorkspaceScopeKey(McpServerDefinition definition, string? effectiveWorkspace)
+        => McpExternalVariables.UsesWorkspaceFolder(definition) && effectiveWorkspace is not null ? effectiveWorkspace : null;
 
     private static string CacheKeyOf(RuntimeContext context, McpEffectiveServer effective, out string serverAliasPart)
     {
         var key = effective.Definition.Key;
         serverAliasPart = context.ServerAliasParts.TryGetValue(key, out var aliasPart) ? aliasPart : SanitizeAliasPart(key);
-        return CreateServerCacheKey(effective.Definition, serverAliasPart, context.Request.Environment);
+        var workspaceDirectory = WorkspaceOf(context);
+        var (_, _, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(effective.Definition, workspaceDirectory);
+        var resolved = McpExternalVariables.ResolveFolders(effective.Definition, workspaceDirectory, McpExternalVariables.UserHomeOf(context.Request.Home));
+        return CreateServerCacheKey(resolved, serverAliasPart, context.Request.Environment, WorkspaceScopeKey(effective.Definition, effectiveWorkspace));
     }
 
     private async Task<ServerRuntimeState> GetServerStateAsync(RuntimeContext context, McpEffectiveServer effective, CancellationToken cancellationToken)
@@ -1193,24 +1248,29 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             }));
         }
 
-        // The tokens of a server are kept under its address as the file writes it, also when a variable is part of it.
-        var tokenUrl = effective.Definition.Url;
+        // The tokens of a server are kept under its address as the file writes it (and scoped by workspace when it
+        // references workspace placeholders), also when an environment variable is part of it.
+        var workspaceDirectory = WorkspaceOf(context);
+        var userHome = McpExternalVariables.UserHomeOf(context.Request.Home);
+        var (_, resolveFolders, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(effective.Definition, workspaceDirectory);
         // One reading of the secrets for the validation and the start: a secret given for each use is taken once.
         var secrets = ReaderOf(context.Request, effective.Definition);
-        if (!TryExpandConnectionFields(effective.Definition, ProjectOf(context), secrets, out var definition, out var missing))
+        if (!TryExpandConnectionFields(effective.Definition, workspaceDirectory, userHome, secrets, out var definition, out var missing))
         {
             // Not kept: a secret kept in a vault that is locked, or that waits for a confirmation, is read again at the next request.
             return ServerRuntimeState.Failed(missing);
         }
 
-        var validation = ValidateRuntimeDefinition(definition, secrets.Read);
+        var validation = ValidateRuntimeDefinition(definition, resolveFolders, effectiveWorkspace, userHome, secrets.Read);
         if (validation is not null)
         {
             // What is wrong is said of the definition as it was given to the server: without the values it was given.
             validation = validation with { Message = secrets.Redact(validation.Message) };
-            // A secret or a variable of the store that gave nothing (not set, locked in its vault, waiting for a confirmation) is
-            // read again at the next request; a definition that is wrong stays failed.
-            return secrets.StoreValueMissing ? ServerRuntimeState.Failed(validation) : Cache(cacheKey, ServerRuntimeState.Failed(validation));
+            // A secret or a variable of the store that gave nothing (not set, locked in its vault, waiting for a confirmation),
+            // or a missing workspace folder, is evaluated again at the next request; a definition that is wrong stays failed.
+            return secrets.StoreValueMissing || validation.Code == "workspace_folder_required"
+                ? ServerRuntimeState.Failed(validation)
+                : Cache(cacheKey, ServerRuntimeState.Failed(validation));
         }
 
         var timeoutMs = NormalizeTimeout(serverPolicy?.StartupTimeoutMs ?? context.Policy.StartupTimeoutMs, 30000);
@@ -1223,14 +1283,14 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         McpClient? client = null;
         try
         {
-            transport = CreateTransport(definition, tokenUrl, context.Request, timeoutMs, secrets);
+            transport = CreateTransport(effective.Definition, definition, resolveFolders, effectiveWorkspace, userHome, context.Request, timeoutMs, secrets);
             client = await McpClient.CreateAsync(transport, CreateClientOptions(browserLogin, budget, AdvertiseApps, LoadsSkills), NullLoggerFactory.Instance, timeout.Token).ConfigureAwait(false);
             transport = null;
             var listedTools = await client.ListToolsAsync(cancellationToken: timeout.Token).ConfigureAwait(false);
             var serverVersion = string.IsNullOrWhiteSpace(client.ServerInfo?.Version) ? null : client.ServerInfo.Version;
             IReadOnlyList<McpRuntimeTool> tools = [.. ConvertTools(key, serverAliasPart, listedTools.ToArray(), context.Policy, serverPolicy)
                 .Select(tool => tool with { ServerVersion = serverVersion })];
-            var variant = VariantOf(definition, serverAliasPart, context.Request.Environment);
+            var variant = VariantOf(effective.Definition, definition, workspaceDirectory, userHome, serverAliasPart, context.Request.Environment);
             // What the server says of its tools to the model: kept with them, for the agent of a session that uses the server.
             var instructions = McpServerInstructions.Normalize(client.ServerInstructions);
             WriteToolList(context, effective.Definition, tools, variant, instructions, client);
@@ -1308,7 +1368,15 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
     }
 
-    private IClientTransport CreateTransport(McpServerDefinition definition, string? tokenUrl, McpRuntimeRequest request, int timeoutMs, ServerSecrets secrets)
+    private IClientTransport CreateTransport(
+        McpServerDefinition rawDefinition,
+        McpServerDefinition definition,
+        bool resolveFolders,
+        string? workspaceDirectory,
+        string userHome,
+        McpRuntimeRequest request,
+        int timeoutMs,
+        ServerSecrets secrets)
     {
         if (definition.Transport == McpTransportKind.Stdio)
         {
@@ -1318,13 +1386,13 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 Command = definition.Command!,
                 Arguments = definition.Args.ToArray(),
                 WorkingDirectory = definition.Cwd,
-                EnvironmentVariables = StdioEnvironment(definition, request.Environment, secrets.Read),
+                EnvironmentVariables = StdioEnvironment(definition, request.Environment, resolveFolders, workspaceDirectory, userHome, secrets.Read),
                 ShutdownTimeout = CreateStdioShutdownTimeout(timeoutMs),
             };
             return new ObservingClientTransport(new StdioClientTransport(options, NullLoggerFactory.Instance));
         }
 
-        var headers = ExpandDictionary(definition.Headers, secrets.Read).ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
+        var headers = ExpandDictionary(definition.Headers, resolveFolders, workspaceDirectory, userHome, secrets.Read).ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         var httpOptions = new HttpClientTransportOptions
         {
             Name = definition.Key,
@@ -1333,7 +1401,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             ConnectionTimeout = TimeSpan.FromMilliseconds(timeoutMs),
             AdditionalHeaders = headers,
         };
-        var oauth = CreateOAuthOptions(definition, tokenUrl, request);
+        var oauth = CreateOAuthOptions(rawDefinition, definition, workspaceDirectory, request);
         if (oauth is not null)
         {
             httpOptions.OAuth = oauth;
@@ -1445,7 +1513,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
     }
 
-    private static ClientOAuthOptions? CreateOAuthOptions(McpServerDefinition definition, string? tokenUrl, McpRuntimeRequest request)
+    private static ClientOAuthOptions? CreateOAuthOptions(McpServerDefinition rawDefinition, McpServerDefinition definition, string? workspaceDirectory, McpRuntimeRequest request)
     {
         if (definition.Transport != McpTransportKind.Http || string.IsNullOrWhiteSpace(definition.Url))
         {
@@ -1458,7 +1526,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
 
         var configured = definition.OAuth is { Enabled: true } ? definition.OAuth : null;
-        var tokenPath = McpOAuthTokenCache.GetTokenPath(request.Home, definition.Key, tokenUrl);
+        var tokenPath = McpOAuthTokenCache.GetTokenPath(request.Home, rawDefinition, workspaceDirectory);
         if (!request.ForceOAuth && configured is null && !File.Exists(tokenPath))
         {
             return null;
@@ -1645,11 +1713,17 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     }
 
     // The variables of a stdio server: those of the session first, then those its definition names, which win.
-    private static Dictionary<string, string?> StdioEnvironment(McpServerDefinition definition, CodeAlta.Agent.AgentProcessEnvironment? session, Func<string, string?> read)
+    private static Dictionary<string, string?> StdioEnvironment(
+        McpServerDefinition definition,
+        CodeAlta.Agent.AgentProcessEnvironment? session,
+        bool resolveFolders,
+        string? projectDirectory,
+        string userHome,
+        Func<string, string?> read)
     {
         var variables = new Dictionary<string, string?>(StringComparer.Ordinal);
         session?.ApplyTo(variables);
-        foreach (var (name, value) in ExpandDictionary(definition.Env, read)) variables[name] = value;
+        foreach (var (name, value) in ExpandDictionary(definition.Env, resolveFolders, projectDirectory, userHome, read)) variables[name] = value;
         return variables;
     }
 
@@ -1660,8 +1734,9 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     // A stdio server is started with the variables of its session: two sessions of two identities never share one.
     // An HTTP server is not started by CodeAlta, so its connection does not depend on them.
-    private static string CreateServerCacheKey(McpServerDefinition definition, string serverAliasPart, CodeAlta.Agent.AgentProcessEnvironment? environment)
-        => string.Join(
+    private static string CreateServerCacheKey(McpServerDefinition definition, string serverAliasPart, CodeAlta.Agent.AgentProcessEnvironment? environment, string? workspaceScope = null)
+    {
+        var key = string.Join(
             '\0',
             definition.Transport == McpTransportKind.Stdio ? EnvironmentKey(environment) : string.Empty,
             definition.Key,
@@ -1675,6 +1750,8 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             JoinDictionary(definition.Env),
             JoinDictionary(definition.Headers),
             FormatOAuthCachePart(definition.OAuth));
+        return workspaceScope is null ? key : string.Concat(key, "\0", workspaceScope);
+    }
 
     private static string JoinDictionary(IReadOnlyDictionary<string, string> values)
         => string.Join(
@@ -1683,7 +1760,12 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
                 .Select(static pair => string.Concat(pair.Key, "\0", pair.Value)));
 
-    private static McpRuntimeDiagnostic? ValidateRuntimeDefinition(McpServerDefinition definition, Func<string, string?> read)
+    private static McpRuntimeDiagnostic? ValidateRuntimeDefinition(
+        McpServerDefinition definition,
+        bool resolveFolders,
+        string? projectDirectory,
+        string userHome,
+        Func<string, string?> read)
     {
         if (definition.Transport == McpTransportKind.Stdio)
         {
@@ -1702,7 +1784,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 return InvalidTransport(definition, "Stdio MCP servers cannot include OAuth authorization settings.");
             }
 
-            if (TryCreateVariableDiagnostic(definition, definition.Env, "environment variable", read, out var variableDiagnostic))
+            if (TryCreateVariableDiagnostic(definition, definition.Env, "environment variable", resolveFolders, projectDirectory, userHome, read, out var variableDiagnostic))
             {
                 return variableDiagnostic;
             }
@@ -1753,8 +1835,13 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 };
             }
 
-            if (TryExpandEnvironmentVariables(value, read, out var expandedValue, out var missingVariable))
+            if (TryExpandValue(value, resolveFolders, projectDirectory, userHome, read, out var expandedValue, out var missingVariable, out var missingWorkspaceVariable))
             {
+                if (missingWorkspaceVariable is not null)
+                {
+                    return WorkspaceFolderRequired(definition, "HTTP header", name, missingWorkspaceVariable);
+                }
+
                 if (missingVariable is not null)
                 {
                     return MissingEnvironmentVariable(definition, "HTTP header", name, missingVariable);
@@ -1830,21 +1917,51 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         McpServerDefinition definition,
         IReadOnlyDictionary<string, string> values,
         string fieldKind,
+        bool resolveFolders,
+        string? projectDirectory,
+        string userHome,
         Func<string, string?> read,
         out McpRuntimeDiagnostic? diagnostic)
     {
         foreach (var (name, value) in values)
         {
-            if (TryExpandEnvironmentVariables(value, read, out _, out var missingVariable) && missingVariable is not null)
+            if (TryExpandValue(value, resolveFolders, projectDirectory, userHome, read, out _, out var missingVariable, out var missingWorkspaceVariable))
             {
-                diagnostic = MissingEnvironmentVariable(definition, fieldKind, name, missingVariable);
-                return true;
+                if (missingWorkspaceVariable is not null)
+                {
+                    diagnostic = WorkspaceFolderRequired(definition, fieldKind, name, missingWorkspaceVariable);
+                    return true;
+                }
+
+                if (missingVariable is not null)
+                {
+                    diagnostic = MissingEnvironmentVariable(definition, fieldKind, name, missingVariable);
+                    return true;
+                }
             }
         }
 
         diagnostic = null;
         return false;
     }
+
+    private static McpRuntimeDiagnostic WorkspaceFolderRequired(McpServerDefinition definition, string field, string placeholder)
+        => new()
+        {
+            Code = "workspace_folder_required",
+            Server = definition.Key,
+            Transport = FormatTransport(definition.Transport),
+            Message = $"MCP server '{definition.Key}' cannot start without a project folder: '{field}' references '${{{placeholder}}}'.",
+        };
+
+    private static McpRuntimeDiagnostic WorkspaceFolderRequired(McpServerDefinition definition, string fieldKind, string fieldName, string placeholder)
+        => new()
+        {
+            Code = "workspace_folder_required",
+            Server = definition.Key,
+            Transport = FormatTransport(definition.Transport),
+            Message = $"MCP server '{definition.Key}' cannot start without a project folder: {fieldKind} '{McpRedactor.RedactValue(fieldKind, fieldName)}' references '${{{placeholder}}}'.",
+        };
 
     private static McpRuntimeDiagnostic MissingEnvironmentVariable(McpServerDefinition definition, string fieldKind, string fieldName, string variableName)
         => new()
@@ -1873,9 +1990,22 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     /// </summary>
     internal static string UseOf(McpRuntimeRequest request, McpServerDefinition definition)
     {
-        var origin = definition.SourcePath == McpConfigDiscovery.SessionServersPath
-            ? $"a session ({(string.IsNullOrWhiteSpace(definition.Command) ? McpRedactor.RedactUrl(definition.Url) : definition.Command)}){(string.IsNullOrWhiteSpace(request.ProjectDirectory) ? string.Empty : $" in {Path.GetFullPath(request.ProjectDirectory)}")}"
-            : definition.SourcePath;
+        var workspace = request.EffectiveWorkspaceDirectory;
+        var (_, _, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(definition, workspace);
+        string origin;
+        if (definition.SourcePath == McpConfigDiscovery.SessionServersPath)
+        {
+            origin = $"a session ({(string.IsNullOrWhiteSpace(definition.Command) ? McpRedactor.RedactUrl(definition.Url) : definition.Command)}){(effectiveWorkspace is null ? string.Empty : $" in {effectiveWorkspace}")}";
+        }
+        else if (McpExternalVariables.UsesWorkspaceFolder(definition) && effectiveWorkspace is not null)
+        {
+            origin = $"{definition.SourcePath} in {effectiveWorkspace}";
+        }
+        else
+        {
+            origin = definition.SourcePath;
+        }
+
         return $"MCP server {definition.Key} of {origin}{(string.IsNullOrWhiteSpace(request.SpaceId) ? string.Empty : $" in the space {request.SpaceId}")}";
     }
 
@@ -1931,24 +2061,28 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     /// <summary>Gets or sets what is told each value of a secret given to a server before it gets it (the masking of the host); null tells nothing.</summary>
     internal Action<string>? SecretIssued { get; set; }
 
-    // The folder of the project of a request, as its files were discovered from it; null without one.
-    private static string? ProjectOf(RuntimeContext context)
-        => string.IsNullOrWhiteSpace(context.Request.ProjectDirectory) ? null : Path.GetFullPath(context.Request.ProjectDirectory);
+    // The effective execution workspace of a request (its git worktree when active, else its project folder); null without one.
+    private static string? WorkspaceOf(RuntimeContext context)
+        => context.Request.EffectiveWorkspaceDirectory;
 
-    // Resolves ${NAME} in the command, its arguments, its folder and the address, after the folder variables of a server of
-    // CodeAlta's file of the project, which also starts in the project folder. The values of environment variables and
-    // headers are resolved where they are used, so that a diagnostic can name the one that fails.
+    // Resolves folder placeholders (${workspaceFolder}, ${workspaceFolderBasename}, ${userHome}, ${pathSeparator}, ${/})
+    // and ${NAME}/${NAME:-default}/${secret:NAME}/${var:NAME} in one pass over command, args, cwd and url so values
+    // substituted from a folder path are never re-scanned as variable references. The values of environment variables and
+    // headers are resolved in one pass where they are validated and used, so diagnostics name the failing entry and cached
+    // tool-list checks never consume vault confirmations for env/headers.
     // A secret kept in a vault is never put in the command line of a server, which other programs of this computer can read: it
     // is refused before it is read, and a secret of this computer stays allowed there, as configurations already use it.
     private static bool TryExpandConnectionFields(
         McpServerDefinition definition,
-        string? projectDirectory,
+        string? workspaceDirectory,
+        string userHome,
         ServerSecrets secrets,
         out McpServerDefinition expanded,
         [NotNullWhen(false)] out McpRuntimeDiagnostic? diagnostic)
     {
-        definition = McpExternalVariables.ResolveProjectFolders(definition, projectDirectory, McpConfigDiscovery.GetUserHome(null));
+        var (source, resolveFolders, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(definition, workspaceDirectory);
         string? missing = null;
+        string? missingWorkspace = null;
         string? field = null;
         string? inVault = null;
         string? ReadArgument(string key)
@@ -1960,8 +2094,16 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
         string? Expand(string? value, string fieldName, Func<string, string?> read)
         {
-            if (value is null || missing is not null || !TryExpandEnvironmentVariables(value, read, out var result, out var variable))
+            if (value is null || missing is not null || missingWorkspace is not null
+                || !TryExpandValue(value, resolveFolders, effectiveWorkspace, userHome, read, out var result, out var variable, out var workspaceVariable))
             {
+                return value;
+            }
+
+            if (workspaceVariable is not null)
+            {
+                missingWorkspace = workspaceVariable;
+                field = fieldName;
                 return value;
             }
 
@@ -1975,67 +2117,95 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             return result;
         }
 
-        var command = Expand(definition.Command, "command", ReadArgument);
-        var args = definition.Args.Count == 0 ? definition.Args : definition.Args.Select(arg => Expand(arg, "args", ReadArgument)!).ToArray();
+        var command = Expand(source.Command, "command", ReadArgument);
+        var args = source.Args.Count == 0 ? source.Args : source.Args.Select(arg => Expand(arg, "args", ReadArgument)!).ToArray();
         if (inVault is not null)
         {
-            expanded = definition;
+            expanded = source;
             diagnostic = new McpRuntimeDiagnostic
             {
                 Code = "vault_secret_in_arguments",
-                Server = definition.Key,
-                Transport = FormatTransport(definition.Transport),
-                Message = $"Invalid MCP server '{definition.Key}': its command line references ${{secret:{inVault}}}, which is kept in a vault: such a secret is never given in the arguments of a server. Give it in 'env' (or in 'headers' for an HTTP server).",
+                Server = source.Key,
+                Transport = FormatTransport(source.Transport),
+                Message = $"Invalid MCP server '{source.Key}': its command line references ${{secret:{inVault}}}, which is kept in a vault: such a secret is never given in the arguments of a server. Give it in 'env' (or in 'headers' for an HTTP server).",
             };
             return false;
         }
 
-        var cwd = Expand(definition.Cwd, "cwd", secrets.Read);
-        var url = Expand(definition.Url, "url", secrets.Read);
+        var cwd = Expand(source.Cwd, "cwd", secrets.Read);
+        var url = Expand(source.Url, "url", secrets.Read);
+        if (missingWorkspace is not null)
+        {
+            expanded = source;
+            diagnostic = WorkspaceFolderRequired(source, field!, missingWorkspace);
+            return false;
+        }
+
         if (missing is not null)
         {
-            expanded = definition;
+            expanded = source;
             diagnostic = new McpRuntimeDiagnostic
             {
                 Code = "environment_variable_not_found",
-                Server = definition.Key,
-                Transport = FormatTransport(definition.Transport),
-                Message = $"Invalid MCP server '{definition.Key}': '{field}' references environment variable '{missing}', but it is not set.",
+                Server = source.Key,
+                Transport = FormatTransport(source.Transport),
+                Message = $"Invalid MCP server '{source.Key}': '{field}' references environment variable '{missing}', but it is not set.",
             };
             return false;
         }
 
-        // A relative folder that a variable gives is taken from the project folder too, as one written relative is.
-        if (projectDirectory is not null && definition is { Transport: McpTransportKind.Stdio, SourceScope: McpConfigScope.Project }
-            && definition.SourcePath != McpConfigDiscovery.SessionServersPath && !string.IsNullOrWhiteSpace(cwd) && !Path.IsPathRooted(cwd))
+        // A server of a project starts in the active workspace folder, and a relative cwd (written or from a variable) is taken from it.
+        if (effectiveWorkspace is not null && source is { Transport: McpTransportKind.Stdio, SourceScope: McpConfigScope.Project }
+            && source.SourcePath != McpConfigDiscovery.SessionServersPath)
         {
-            cwd = Path.GetFullPath(Path.Combine(projectDirectory, cwd));
+            if (string.IsNullOrWhiteSpace(cwd))
+            {
+                cwd = effectiveWorkspace;
+            }
+            else if (!Path.IsPathRooted(cwd))
+            {
+                cwd = Path.GetFullPath(Path.Combine(effectiveWorkspace, cwd));
+            }
         }
 
-        expanded = definition with { Command = command, Args = args, Cwd = cwd, Url = url };
+        expanded = source with { Command = command, Args = args, Cwd = cwd, Url = url };
         diagnostic = null;
         return true;
     }
 
-    private static Dictionary<string, string> ExpandDictionary(IReadOnlyDictionary<string, string> values, Func<string, string?> read)
+    private static Dictionary<string, string> ExpandDictionary(
+        IReadOnlyDictionary<string, string> values,
+        bool resolveFolders,
+        string? projectDirectory,
+        string userHome,
+        Func<string, string?> read)
     {
         var expanded = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in values)
         {
-            _ = TryExpandEnvironmentVariables(value, read, out var expandedValue, out _);
+            _ = TryExpandValue(value, resolveFolders, projectDirectory, userHome, read, out var expandedValue, out _, out _);
             expanded[key] = expandedValue;
         }
 
         return expanded;
     }
 
-    private static bool TryExpandEnvironmentVariables(string value, Func<string, string?> read, out string expanded, out string? missingVariable)
+    private static bool TryExpandValue(
+        string value,
+        bool resolveFolders,
+        string? projectDirectory,
+        string userHome,
+        Func<string, string?> read,
+        out string expanded,
+        out string? missingVariable,
+        out string? missingWorkspaceVariable)
     {
         var start = value.IndexOf("${", StringComparison.Ordinal);
         if (start < 0)
         {
             expanded = value;
             missingVariable = null;
+            missingWorkspaceVariable = null;
             return false;
         }
 
@@ -2050,16 +2220,30 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 builder.Append(value, start, value.Length - start);
                 expanded = builder.ToString();
                 missingVariable = null;
+                missingWorkspaceVariable = null;
                 return true;
             }
 
-            var variableName = value.Substring(start + 2, end - start - 2);
-            if (variableName.Length == 0)
+            var token = value.AsSpan(start + 2, end - start - 2);
+            var requiresWorkspace = false;
+            if (token.Length == 0)
             {
                 builder.Append(value, start, end - start + 1);
             }
+            else if (resolveFolders && McpExternalVariables.TryResolveFolderPlaceholder(token, projectDirectory, userHome, out var folderValue, out requiresWorkspace))
+            {
+                builder.Append(folderValue);
+            }
+            else if (requiresWorkspace || (projectDirectory is null && McpExternalVariables.IsWorkspacePlaceholder(token)))
+            {
+                expanded = value;
+                missingVariable = null;
+                missingWorkspaceVariable = token.ToString();
+                return true;
+            }
             else
             {
+                var variableName = token.ToString();
                 // ${NAME:-default}: the default stands for a variable that is not set.
                 var defaultIndex = variableName.IndexOf(":-", StringComparison.Ordinal);
                 var defaultValue = defaultIndex > 0 ? variableName[(defaultIndex + 2)..] : null;
@@ -2069,6 +2253,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 {
                     expanded = value;
                     missingVariable = variableName;
+                    missingWorkspaceVariable = null;
                     return true;
                 }
 
@@ -2083,6 +2268,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         builder.Append(value, offset, value.Length - offset);
         expanded = builder.ToString();
         missingVariable = null;
+        missingWorkspaceVariable = null;
         return true;
     }
 

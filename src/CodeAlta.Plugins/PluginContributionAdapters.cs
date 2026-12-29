@@ -53,6 +53,12 @@ public sealed record PluginAdapterOperationOptions
     /// <summary>Gets the current project path, when known.</summary>
     public string? ProjectPath { get; init; }
 
+    /// <summary>Gets the active workspace directory when it differs from <see cref="ProjectPath"/> (for example, a git worktree).</summary>
+    public string? WorkspaceDirectory { get; init; }
+
+    /// <summary>Gets whether the operation explicitly runs in a projectless global session.</summary>
+    public bool IsGlobalScope { get; init; }
+
     /// <summary>Gets the current session id, when known.</summary>
     public string? SessionId { get; init; }
 
@@ -1522,6 +1528,8 @@ public sealed partial class PluginContributionAdapterService
             ScopeProjectPath = active.RuntimeContext.ScopeProjectPath,
             ProjectId = options?.ProjectId,
             ProjectPath = options?.ProjectPath,
+            WorkspaceDirectory = options?.WorkspaceDirectory,
+            IsGlobalScope = options?.IsGlobalScope == true,
             SessionId = options?.SessionId,
             SpaceId = options?.SpaceId,
             RunId = options?.RunId,
@@ -1581,6 +1589,8 @@ public sealed partial class PluginContributionAdapterService
             ScopeProjectPath = active.RuntimeContext.ScopeProjectPath,
             ProjectId = options?.ProjectId ?? template.ProjectId,
             ProjectPath = options?.ProjectPath ?? template.ProjectPath,
+            WorkspaceDirectory = options?.WorkspaceDirectory ?? template.WorkspaceDirectory,
+            IsGlobalScope = (options?.IsGlobalScope ?? false) || template.IsGlobalScope,
             SessionId = options?.SessionId ?? template.SessionId,
             SpaceId = options?.SpaceId ?? template.SpaceId,
             RunId = options?.RunId ?? template.RunId,
@@ -1647,6 +1657,8 @@ public sealed partial class PluginContributionAdapterService
             ScopeProjectPath = active.RuntimeContext.ScopeProjectPath,
             ProjectId = options?.ProjectId,
             ProjectPath = options?.ProjectPath,
+            WorkspaceDirectory = options?.WorkspaceDirectory,
+            IsGlobalScope = options?.IsGlobalScope == true,
             SessionId = options?.SessionId,
             SpaceId = options?.SpaceId,
             RunId = options?.RunId,

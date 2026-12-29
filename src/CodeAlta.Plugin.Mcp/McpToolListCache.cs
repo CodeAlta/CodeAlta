@@ -129,6 +129,28 @@ public sealed class McpToolListCache
     internal static string Fingerprint(McpServerDefinition definition)
         => Fingerprint(definition.Command, definition.Args, definition.Cwd, definition.Url, definition.Env.Keys);
 
+    /// <summary>
+    /// Gets the fingerprint of a definition as resolved for a workspace folder and home: folder placeholders in the
+    /// command, arguments, working directory and URL are resolved without modifying an unset working directory, and any
+    /// definition that references a workspace placeholder (<c>${workspaceFolder}</c> or <c>${workspaceFolderBasename}</c>)
+    /// also scopes its fingerprint to the full workspace path so different projects, worktrees, or same-basename folders
+    /// never share or overwrite each other's cache.
+    /// </summary>
+    internal static string Fingerprint(McpServerDefinition definition, string? workspaceDirectory, McpHome home)
+    {
+        var workspace = string.IsNullOrWhiteSpace(workspaceDirectory) ? null : Path.GetFullPath(workspaceDirectory);
+        var (_, _, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(definition, workspace);
+        var resolved = McpExternalVariables.ResolveFolders(definition, workspace, McpExternalVariables.UserHomeOf(home), resolveWorkingDirectory: false);
+        var text = string.Join('\0', resolved.Command ?? string.Empty, string.Join('\u0001', resolved.Args), resolved.Cwd ?? string.Empty, resolved.Url ?? string.Empty,
+            string.Join('\u0001', resolved.Env.Keys.Order(StringComparer.Ordinal)));
+        if (effectiveWorkspace is not null && McpExternalVariables.UsesWorkspaceFolder(definition))
+        {
+            text = string.Concat(text, "\0", effectiveWorkspace);
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32];
+    }
+
     /// <summary>Reads the list of a server when it was listed with this fingerprint.</summary>
     /// <returns>The list, or null when there is none or it is stale.</returns>
     public McpCachedToolList? Read(string server, string fingerprint)
@@ -180,9 +202,13 @@ public sealed class McpToolListCache
 
     internal void Write(McpServerDefinition definition, IReadOnlyList<McpRuntimeTool> tools, string? variant = null, string? instructions = null, string? instructionsScope = null,
         string? serverTitle = null, string? serverDescription = null)
+        => Write(definition.Key, Fingerprint(definition), tools, variant, instructions, instructionsScope, serverTitle, serverDescription);
+
+    internal void Write(string serverKey, string fingerprint, IReadOnlyList<McpRuntimeTool> tools, string? variant = null, string? instructions = null, string? instructionsScope = null,
+        string? serverTitle = null, string? serverDescription = null)
     {
         if (instructions is null && serverTitle is null && serverDescription is null) instructionsScope = null;
-        var list = new McpCachedToolList(definition.Key, Fingerprint(definition), DateTimeOffset.UtcNow,
+        var list = new McpCachedToolList(serverKey, fingerprint, DateTimeOffset.UtcNow,
             [.. tools.Select(static tool => new McpCachedTool(tool.Name, tool.Alias, tool.Title, tool.Description, ArgumentsOf(tool.InputSchema),
                 Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(tool.InputSchema.GetRawText())))[..32], tool.Enabled)
                 {
@@ -193,9 +219,9 @@ public sealed class McpToolListCache
             Variant = variant, ServerVersion = tools.FirstOrDefault()?.ServerVersion, ServerTitle = serverTitle, ServerDescription = serverDescription,
             Instructions = instructions, InstructionsScope = instructionsScope,
         };
-        var path = PathOf(definition.Key, list.Fingerprint);
+        var path = PathOf(serverKey, list.Fingerprint);
         // A list with the same tools is not written again: its time would only wake the readers for nothing.
-        if (ReadAt(path, definition.Key, list.Fingerprint) is { } previous && previous.Variant == variant && previous.ServerVersion == list.ServerVersion
+        if (ReadAt(path, serverKey, list.Fingerprint) is { } previous && previous.Variant == variant && previous.ServerVersion == list.ServerVersion
             && previous.ServerTitle == serverTitle && previous.ServerDescription == serverDescription
             && previous.Instructions == instructions && previous.InstructionsScope == instructionsScope
             && previous.Tools.SequenceEqual(list.Tools, ToolComparer.Instance)) return;

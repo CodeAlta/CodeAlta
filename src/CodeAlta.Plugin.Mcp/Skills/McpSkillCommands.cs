@@ -504,7 +504,7 @@ internal static class McpSkillCommands
         }
 
         var list = lists.FirstOrDefault(item => item.Server == serverKey);
-        return new Prepared(request, McpToolListCache.Fingerprint(definition), list?.Skills ?? [], list?.DirectoryRead ?? false,
+        return new Prepared(request, McpToolListCache.Fingerprint(definition, request.EffectiveWorkspaceDirectory, options.Home), list?.Skills ?? [], list?.DirectoryRead ?? false,
             McpCommandFactory.LoadPolicy(context, options),
             McpCommandFactory.ResolveActivationScopeKey(context, McpCommandFactory.ResolveProjectDirectory(context, options)));
     }

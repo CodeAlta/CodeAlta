@@ -50,10 +50,12 @@ public sealed partial class OwnedSessionCommandService
                 var (modelId, effort) = await CompleteModelAsync(session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort,
                     observedOnly: false).ConfigureAwait(false);
                 var policy = SessionExecutionPolicy.CaptureSession(session, project, _catalog.GlobalRoot, default, modelId, effort, session.AgentPromptId);
+                var workspace = project is null ? null : WorkFolder(session, project);
                 var options = SessionExecutionPolicy.BuildOptions(
-                    policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId, session.Options),
+                    policy, ToolsFor(session.SessionId, project, workspace ?? _catalog.GlobalRoot, session.ResolvedProviderKey, modelId, session.Options),
                     _runtime.Permissions.OwnedDefaultPermissionHandler,
-                    _runtime.Permissions.OwnedDefaultUserInputHandler);
+                    _runtime.Permissions.OwnedDefaultUserInputHandler,
+                    permissionMode: null, sessionOptions: null, memoryMode: null, workspaceDirectory: workspace);
                 // With what plugins give every run of the session, as a send has it: the next send keeps this
                 // attachment, and the process whose bridge it connects.
                 if (Plugins is not null)

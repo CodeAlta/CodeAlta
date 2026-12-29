@@ -63,7 +63,7 @@ internal sealed partial class McpRuntimeService
             diagnostics.Add("The listing of the skills failed: " + McpRedactor.RedactValue(null, redact(exception.GetBaseException().Message)));
         }
 
-        var list = new McpCachedSkillList(definition.Key, McpToolListCache.Fingerprint(definition), DateTimeOffset.UtcNow, directoryRead, skills, diagnostics) { Variant = variant };
+        var list = new McpCachedSkillList(definition.Key, McpToolListCache.Fingerprint(definition, WorkspaceOf(context), context.Request.Home), DateTimeOffset.UtcNow, directoryRead, skills, diagnostics) { Variant = variant };
         try
         {
             new McpSkillListCache(McpSkillListCache.FolderOf(context.Request.Home)).Write(list);
@@ -84,11 +84,13 @@ internal sealed partial class McpRuntimeService
         var cache = new McpSkillListCache(McpSkillListCache.FolderOf(context.Request.Home));
         var lists = new List<McpCachedSkillList>();
         if (!context.Policy.Enabled) return lists;
+        var workspaceDirectory = WorkspaceOf(context);
         foreach (var effective in context.Config.EffectiveServers.OrderBy(static server => server.Definition.Key, StringComparer.Ordinal))
         {
             var key = effective.Definition.Key;
             if (!context.Policy.IsServerInSpace(key, context.Request.SpaceId) || !IsServerEnabled(context.Policy, key, out _)) continue;
-            if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition)) is { } list) lists.Add(list);
+            if (workspaceDirectory is null && McpExternalVariables.UsesWorkspaceFolder(effective.Definition)) continue;
+            if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition, workspaceDirectory, context.Request.Home)) is { } list) lists.Add(list);
         }
 
         return lists;

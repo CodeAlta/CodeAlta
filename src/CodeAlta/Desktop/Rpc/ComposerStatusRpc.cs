@@ -78,6 +78,9 @@ internal sealed class ComposerStatusService
     /// <summary>Gets the persisted MCP tool activity recorded in a session's state and journal.</summary>
     internal Func<string, CancellationToken, ValueTask<McpSessionObservedActivity>>? SessionMcpActivity { get; init; }
 
+    /// <summary>Gets the active workspace folder of a session (its worktree when active, else its project root), or null.</summary>
+    internal Func<string, CancellationToken, ValueTask<string?>>? SessionWorkspaceDirectory { get; init; }
+
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
     internal ComposerStatusService()
     {
@@ -235,7 +238,17 @@ internal sealed class ComposerStatusService
     // composer without one will be created in.
     private async Task<(McpManagementSnapshot Snapshot, SpaceFilter? Space)> SnapshotAsync(string? root, ComposerStatusRequest request, CancellationToken cancellationToken)
     {
-        var snapshot = _mcp.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = root, InheritedProjectDirectories = _projects?.GetInheritedRootsOfFolder(root) ?? [], Home = _home, ProbeWritability = false });
+        var workspace = root is not null && request.SessionId is { } sessionId && SessionWorkspaceDirectory is { } resolveWorkspace
+            ? await resolveWorkspace(sessionId, cancellationToken).ConfigureAwait(false) ?? root
+            : root;
+        var snapshot = _mcp.RefreshSnapshot(new McpManagementRequest
+        {
+            ProjectDirectory = root,
+            WorkspaceDirectory = workspace,
+            InheritedProjectDirectories = _projects?.GetInheritedRootsOfFolder(root) ?? [],
+            Home = _home,
+            ProbeWritability = false,
+        });
         var inSpace = request.SessionId is { } owner
             ? SessionSpaceFilter is { } filter ? await filter(owner, cancellationToken).ConfigureAwait(false) : null
             : NewSessionSpaceFilter is { } created ? await created(request.ProjectId, cancellationToken).ConfigureAwait(false) : null;

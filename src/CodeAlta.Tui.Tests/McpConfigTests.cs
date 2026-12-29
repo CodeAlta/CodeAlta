@@ -1417,6 +1417,32 @@ public sealed class McpConfigTests
             Stderr = stderr,
         };
 
+    [TestMethod]
+    public void GlobalConfigsWithWorkspacePlaceholders_StayVisibleWithoutProject_AndResolveWithProject()
+    {
+        using var home = TempDirectory.Create();
+        using var project = TempDirectory.Create();
+        WriteFile(Path.Combine(home.Path, ".alta", "mcp.json"), """
+            { "mcpServers": { "alta-global": { "command": "myserver", "args": ["${workspaceFolder}", "${workspaceFolderBasename}"] } } }
+            """);
+        WriteFile(Path.Combine(home.Path, ".copilot", "mcp-config.json"), """
+            { "servers": { "copilot-global": { "type": "stdio", "command": "myserver", "args": ["${workspaceFolder}"] } } }
+            """);
+
+        var globalSnapshot = new McpConfigDiscovery().Discover(new McpConfigPathOptions { UserHomeDirectory = home.Path, ProjectDirectory = null });
+        Assert.AreEqual(0, globalSnapshot.ExternalSources.SelectMany(static s => s.SkippedServers).Count(),
+            "Global external servers using ${workspaceFolder} should remain visible without a project.");
+        var altaGlobal = globalSnapshot.EffectiveServers.Single(static s => s.Definition.Key == "alta-global").Definition;
+        CollectionAssert.AreEqual(new[] { "${workspaceFolder}", "${workspaceFolderBasename}" }, altaGlobal.Args.ToArray());
+        var copilotGlobal = globalSnapshot.EffectiveServers.Single(static s => s.Definition.Key == "copilot-global").Definition;
+        CollectionAssert.AreEqual(new[] { "${workspaceFolder}" }, copilotGlobal.Args.ToArray());
+
+        var projectSnapshot = new McpConfigDiscovery().Discover(new McpConfigPathOptions { UserHomeDirectory = home.Path, ProjectDirectory = project.Path });
+        var copilotResolved = projectSnapshot.EffectiveServers.Single(static s => s.Definition.Key == "copilot-global").Definition;
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(project.Path) }, copilotResolved.Args.ToArray());
+        Assert.IsTrue(copilotResolved.UsesWorkspaceFolder);
+    }
+
     private static PluginVisualContext CreateVisualContext(string projectPath, string? sessionId = null)
         => new()
         {

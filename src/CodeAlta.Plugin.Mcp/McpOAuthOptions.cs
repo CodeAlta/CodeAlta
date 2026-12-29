@@ -75,6 +75,23 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
         return System.IO.Path.Combine(home.Root, "auth", "mcp", SanitizeFilePart(serverKey) + "-" + suffix + ".json");
     }
 
+    // Centralizes OAuth token identity: definitions without workspace placeholders keep the exact URL-based path,
+    // while workspace-dependent definitions scope their token cache by the resolved URL template and workspace folder
+    // (without expanding env vars or secrets).
+    public static string GetTokenPath(McpHome home, McpServerDefinition definition, string? workspaceDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        var workspace = string.IsNullOrWhiteSpace(workspaceDirectory) ? null : System.IO.Path.GetFullPath(workspaceDirectory);
+        if (!McpExternalVariables.UsesWorkspaceFolder(definition))
+        {
+            return GetTokenPath(home, definition.Key, definition.Url);
+        }
+
+        var resolved = McpExternalVariables.ResolveFolders(definition, workspace, McpExternalVariables.UserHomeOf(home), resolveWorkingDirectory: false);
+        var (_, _, effectiveWorkspace) = McpExternalVariables.PrepareForExpansion(definition, workspace);
+        return GetTokenPath(home, definition.Key, string.Concat(resolved.Url ?? string.Empty, "\n", effectiveWorkspace ?? string.Empty));
+    }
+
     public async ValueTask StoreTokensAsync(TokenContainer token, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(token);

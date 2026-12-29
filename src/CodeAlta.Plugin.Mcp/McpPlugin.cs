@@ -189,21 +189,28 @@ public sealed partial class McpPlugin : PluginBase
                 IsMutating = true,
                 SupportsCatalogOnlyContext = false,
             },
-            CreateCommandNode = context => McpCommandFactory.CreateCommand(
-                context,
-                new McpCommandFactoryOptions
-                {
-                    Home = _home,
-                    Connections = _connections,
-                    ConfigCache = _configCache,
-                    SessionEnvironment = SessionEnvironmentAsync,
-                    SessionProjectDirectory = string.IsNullOrWhiteSpace(context.SourceSessionId)
-                        ? null
-                        : _activationState.GetProjectDirectory(McpActivationState.ResolveScopeKey(context.SourceSessionId, null)),
-                    Skills = _skills,
-                    ReadOnlyConfiguration = ReadOnlyConfiguration,
-                },
-                _activationState),
+            CreateCommandNode = context =>
+            {
+                string? sessionProject = null;
+                string? sessionWorkspace = null;
+                var hasScope = !string.IsNullOrWhiteSpace(context.SourceSessionId)
+                    && _activationState.TryGetSessionScope(McpActivationState.ResolveScopeKey(context.SourceSessionId, null), out sessionProject, out sessionWorkspace);
+                return McpCommandFactory.CreateCommand(
+                    context,
+                    new McpCommandFactoryOptions
+                    {
+                        Home = _home,
+                        Connections = _connections,
+                        ConfigCache = _configCache,
+                        SessionEnvironment = SessionEnvironmentAsync,
+                        HasSessionScope = hasScope,
+                        SessionProjectDirectory = hasScope ? sessionProject : null,
+                        SessionWorkspaceDirectory = hasScope ? sessionWorkspace : null,
+                        Skills = _skills,
+                        ReadOnlyConfiguration = ReadOnlyConfiguration,
+                    },
+                    _activationState);
+            },
         };
     }
 
@@ -408,19 +415,19 @@ public sealed partial class McpPlugin : PluginBase
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var projectPath = ResolveProjectPath(context.ProjectPath, context.Services.Workspace.SelectedProjectPath, null);
+        var (projectPath, workspaceDirectory) = ResolveContextDirectories(context);
         var activationScope = ResolveActivationScopeKey(context, projectPath);
         // An `alta mcp` call of the session's runs is not given their project: it uses this one, and the same servers.
         if (!string.IsNullOrWhiteSpace(context.SessionId))
         {
-            _activationState.SetProjectDirectory(activationScope, projectPath);
+            _activationState.SetSessionScope(activationScope, projectPath, workspaceDirectory);
         }
 
         // What the session loaded is in its journal: a resumed session, or one of another run of the application, gets it again.
         RestoreLoadedTools(activationScope, context.LoadedTools);
         // Use the same policy, space and sandbox filters for startup as for the directory. A failed
         // read must neither start a server nor erase the session's explicit activations.
-        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, workspaceDirectory, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
         if (catalog is null) return null;
         // Keep explicit activations when temporarily sandboxed. Disabled servers still go through the
         // live listing so it closes any kept connection and reports the policy change to the session.
@@ -432,7 +439,7 @@ public sealed partial class McpPlugin : PluginBase
         var usedServers = sessionServers.Union(autoActivated, StringComparer.Ordinal).ToArray();
         if (usedServers.Length == 0)
         {
-            var cachedOnly = CreateCachedTools(context, projectPath, [], catalog);
+            var cachedOnly = CreateCachedTools(context, projectPath, workspaceDirectory, [], catalog);
             _activationState.UpdateToolCounts(activationScope, ReadOnlyDictionary<string, int>.Empty, autoActivated);
             _activationState.SetEagerTools(activationScope, cachedOnly.EagerTools);
             return CachedToolsResult(cachedOnly);
@@ -442,7 +449,7 @@ public sealed partial class McpPlugin : PluginBase
         var environment = await SessionEnvironmentAsync(context.SessionId, cancellationToken).ConfigureAwait(false);
         var listed = await ListToolsAsync(
             context.SessionId,
-            new McpRuntimeRequest { ProjectDirectory = projectPath, Home = _home, SpaceId = context.SpaceId, Environment = environment },
+            new McpRuntimeRequest { ProjectDirectory = projectPath, WorkspaceDirectory = workspaceDirectory, Home = _home, SpaceId = context.SpaceId, Environment = environment },
             usedServers,
             cancellationToken).ConfigureAwait(false);
         var direct = listed with
@@ -455,13 +462,13 @@ public sealed partial class McpPlugin : PluginBase
                 .GroupBy(static tool => tool.Server, StringComparer.Ordinal)
                 .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal),
             autoActivated);
-        var activeTools = direct.Tools.Select(tool => CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription: null, RecordUsedTool)).ToArray();
+        var activeTools = direct.Tools.Select(tool => CreateAgentTool(tool, projectPath, workspaceDirectory, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription: null, RecordUsedTool)).ToArray();
         // Listing an individually activated tool also makes the other tools of its server discoverable.
         if (sessionServers.Length > 0)
         {
-            catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false) ?? catalog;
+            catalog = await ReadCatalogAsync(context.SessionId, projectPath, workspaceDirectory, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false) ?? catalog;
         }
-        var cached = CreateCachedTools(context, projectPath, activeTools, catalog);
+        var cached = CreateCachedTools(context, projectPath, workspaceDirectory, activeTools, catalog);
         _activationState.SetEagerTools(activationScope, cached.EagerTools);
         if (direct.Tools.Count == 0 && direct.Diagnostics.Count == 0)
         {
@@ -516,7 +523,7 @@ public sealed partial class McpPlugin : PluginBase
     // Explicit activations come first. Policy-loaded tools (direct_exposure = "all" or direct_tools) are offered
     // directly regardless of Code Mode; the remaining tools cost no schemas up front and are offered only to providers
     // with native search (deferred) or Code Mode scripts.
-    private CachedRunTools CreateCachedTools(PluginBeforeAgentRunContext context, string? projectPath, IReadOnlyList<AgentToolDefinition> activeTools,
+    private CachedRunTools CreateCachedTools(PluginBeforeAgentRunContext context, string? projectPath, string? workspaceDirectory, IReadOnlyList<AgentToolDefinition> activeTools,
         McpCachedCatalog catalog)
     {
         var active = activeTools.Select(static tool => tool.Spec.Name).ToHashSet(StringComparer.Ordinal);
@@ -534,7 +541,7 @@ public sealed partial class McpPlugin : PluginBase
             foreach (var tool in server.Loaded)
             {
                 if (active.Contains(tool.Alias)) continue;
-                loaded.Add(CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool));
+                loaded.Add(CreateAgentTool(tool, projectPath, workspaceDirectory, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool));
                 eagerTools.Add((tool.Server, tool.Name));
                 offered = true;
             }
@@ -544,7 +551,7 @@ public sealed partial class McpPlugin : PluginBase
                 foreach (var tool in server.Deferred)
                 {
                     if (active.Contains(tool.Alias)) continue;
-                    var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool);
+                    var definition = CreateAgentTool(tool, projectPath, workspaceDirectory, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool);
                     onDemand.Add(definition with
                     {
                         Spec = definition.Spec with
@@ -596,8 +603,8 @@ public sealed partial class McpPlugin : PluginBase
     private async ValueTask<string?> CreatePromptDiscoveryAsync(PluginSystemPromptContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var projectPath = ResolveProjectPath(context.ProjectPath, context.Services.Workspace.SelectedProjectPath, null);
-        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        var (projectPath, workspaceDirectory) = ResolveContextDirectories(context);
+        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, workspaceDirectory, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
         if (catalog is null) return null;
 
         var activationScope = ResolveActivationScopeKey(context, projectPath);
@@ -621,11 +628,19 @@ public sealed partial class McpPlugin : PluginBase
         IReadOnlyCollection<string>? sandboxMcpServers, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        var catalog = await ReadCatalogAsync(sessionId, projectPath, spaceId, sandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        string? effectiveProject = projectPath;
+        string? effectiveWorkspace = projectPath;
+        if (_activationState.TryGetSessionScope(McpActivationState.ResolveScopeKey(sessionId, null), out var recordedProject, out var recordedWorkspace))
+        {
+            effectiveProject = recordedProject;
+            effectiveWorkspace = recordedWorkspace;
+        }
+
+        var catalog = await ReadCatalogAsync(sessionId, effectiveProject, effectiveWorkspace, spaceId, sandboxMcpServers, cancellationToken).ConfigureAwait(false);
         return McpServerDirectory.Snapshot(catalog?.VisibleServers ?? []);
     }
 
-    private async ValueTask<McpCachedCatalog?> ReadCatalogAsync(string? sessionId, string? projectPath, string? spaceId,
+    private async ValueTask<McpCachedCatalog?> ReadCatalogAsync(string? sessionId, string? projectPath, string? workspaceDirectory, string? spaceId,
         IReadOnlyCollection<string>? sandboxMcpServers, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -633,13 +648,25 @@ public sealed partial class McpPlugin : PluginBase
         await using var runtime = _connections.CreateRuntime(_home);
         try
         {
-            return runtime.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = projectPath, SpaceId = spaceId, Environment = environment }, sandboxMcpServers, _activatedServers);
+            return runtime.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = projectPath, WorkspaceDirectory = workspaceDirectory, SpaceId = spaceId, Environment = environment }, sandboxMcpServers, _activatedServers);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or Tomlyn.TomlException)
         {
             // Do not guess which servers are eligible, or discard activations, when the policy cannot be read.
             return null;
         }
+    }
+
+    internal static (string? ProjectDirectory, string? WorkspaceDirectory) ResolveContextDirectories(PluginOperationContext context)
+    {
+        if (context.IsGlobalScope)
+        {
+            return (null, null);
+        }
+
+        var project = ResolveProjectPath(context.ProjectPath, context.Services.Workspace.SelectedProjectPath, null);
+        var workspace = string.IsNullOrWhiteSpace(context.WorkspaceDirectory) ? project : context.WorkspaceDirectory;
+        return (project, workspace);
     }
 
     private McpPolicyOptions LoadPolicy(string? projectPath)
@@ -675,9 +702,14 @@ public sealed partial class McpPlugin : PluginBase
 
     internal static AgentToolDefinition CreateAgentTool(McpRuntimeTool tool, string? projectPath, McpHome home, McpSessionConnections? connections,
         string? spaceId = null, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment = null, string? groupDescription = null)
-        => CreateAgentTool(tool, projectPath, home, connections, spaceId, environment, groupDescription, onToolUsed: null);
+        => CreateAgentTool(tool, projectPath, projectPath, home, connections, spaceId, environment, groupDescription, onToolUsed: null);
 
     internal static AgentToolDefinition CreateAgentTool(McpRuntimeTool tool, string? projectPath, McpHome home, McpSessionConnections? connections,
+        string? spaceId, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment, string? groupDescription,
+        Action<string, string, string>? onToolUsed)
+        => CreateAgentTool(tool, projectPath, projectPath, home, connections, spaceId, environment, groupDescription, onToolUsed);
+
+    internal static AgentToolDefinition CreateAgentTool(McpRuntimeTool tool, string? projectPath, string? workspaceDirectory, McpHome home, McpSessionConnections? connections,
         string? spaceId, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment, string? groupDescription,
         Action<string, string, string>? onToolUsed)
     {
@@ -701,6 +733,7 @@ public sealed partial class McpPlugin : PluginBase
                 tool.Server,
                 tool.Name,
                 projectPath,
+                workspaceDirectory,
                 home,
                 connections,
                 invocation,
@@ -751,6 +784,7 @@ public sealed partial class McpPlugin : PluginBase
         string server,
         string tool,
         string? projectPath,
+        string? workspaceDirectory,
         McpHome home,
         McpSessionConnections? connections,
         AgentToolInvocation invocation,
@@ -767,7 +801,7 @@ public sealed partial class McpPlugin : PluginBase
         var diagnostics = new List<McpRuntimeDiagnostic>();
         var request = new McpRuntimeRequest
         {
-            ProjectDirectory = projectPath, Home = home, SpaceId = spaceId,
+            ProjectDirectory = projectPath, WorkspaceDirectory = workspaceDirectory, Home = home, SpaceId = spaceId,
             Environment = environment is null ? null : await environment(invocation.SessionId, cancellationToken).ConfigureAwait(false),
         };
         McpRuntimeToolCallResult? result;

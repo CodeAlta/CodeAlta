@@ -104,15 +104,34 @@ public static class SessionExecutionPolicy
     public static SessionExecutionOptions BuildOptions(
         SessionExecutionRequest request, IReadOnlyList<AgentToolDefinition>? tools,
         AgentPermissionRequestHandler onPermissionRequest, AgentUserInputRequestHandler? onUserInputRequest, string? permissionMode, AgentSessionOptions? sessionOptions, string? memoryMode)
+        => BuildOptions(request, tools, onPermissionRequest, onUserInputRequest, permissionMode, sessionOptions, memoryMode, workspaceDirectory: null);
+
+    /// <summary>Assembles options from captured policy and host-specific tools and interaction adapters, including an active workspace directory (such as a git worktree).</summary>
+    /// <param name="request">The captured policy.</param>
+    /// <param name="tools">The tools of the session.</param>
+    /// <param name="onPermissionRequest">The permission request handler.</param>
+    /// <param name="onUserInputRequest">The user-input request handler.</param>
+    /// <param name="permissionMode">The mode a new session is created with (<see cref="SessionExecutionOptions.PermissionMode"/>); null for none.</param>
+    /// <param name="sessionOptions">The options a new session is created with (<see cref="SessionExecutionOptions.SessionOptions"/>); null for the defaults.</param>
+    /// <param name="memoryMode">The memory mode a new session is created with (<see cref="SessionExecutionOptions.MemoryMode"/>); null for default.</param>
+    /// <param name="workspaceDirectory">The active execution workspace directory (such as an existing git worktree), or <see langword="null"/>.</param>
+    /// <exception cref="ArgumentNullException">The request or permission handler is null.</exception>
+    public static SessionExecutionOptions BuildOptions(
+        SessionExecutionRequest request, IReadOnlyList<AgentToolDefinition>? tools,
+        AgentPermissionRequestHandler onPermissionRequest, AgentUserInputRequestHandler? onUserInputRequest, string? permissionMode, AgentSessionOptions? sessionOptions, string? memoryMode,
+        string? workspaceDirectory)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(onPermissionRequest);
+        var isGlobal = request.Kind == SessionViewKind.GlobalSession;
         return new SessionExecutionOptions
         {
             SessionOptions = sessionOptions,
             ProviderId = request.ProviderId,
             ProviderKey = request.ProviderKey,
             WorkingDirectory = request.WorkingDirectory,
+            WorkspaceDirectory = isGlobal ? null : (string.IsNullOrWhiteSpace(workspaceDirectory) ? null : workspaceDirectory),
+            IsGlobalSession = isGlobal,
             ProjectRoots = request.ProjectRoots,
             Model = request.Model,
             ReasoningEffort = request.ReasoningEffort,

@@ -51,7 +51,17 @@ internal sealed class McpSkillListCache
     public McpCachedSkillList? Read(string server, string fingerprint)
     {
         ArgumentException.ThrowIfNullOrEmpty(server);
-        var path = PathOf(server);
+        if (fingerprint is { Length: 32 } && fingerprint.All(char.IsAsciiHexDigit))
+        {
+            return ReadAt(PathOf(server, fingerprint), server, fingerprint)
+                ?? ReadAt(PathOf(server, fingerprint: null), server, fingerprint);
+        }
+
+        return ReadAt(PathOf(server, fingerprint: null), server, fingerprint);
+    }
+
+    private static McpCachedSkillList? ReadAt(string path, string server, string fingerprint)
+    {
         try
         {
             var info = new FileInfo(path);
@@ -69,10 +79,10 @@ internal sealed class McpSkillListCache
     public void Write(McpCachedSkillList list)
     {
         ArgumentNullException.ThrowIfNull(list);
-        var path = PathOf(list.Server);
+        var path = PathOf(list.Server, list.Fingerprint);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(list, McpSkillListCacheJsonContext.Default.McpCachedSkillList);
         // A list with the same entries is not written again: its time would only change the prompt and wake the readers for nothing.
-        if (Read(list.Server, list.Fingerprint) is { } previous && Same(previous, list)) return;
+        if (ReadAt(path, list.Server, list.Fingerprint) is { } previous && Same(previous, list)) return;
         Directory.CreateDirectory(Folder);
         SafeFile.WriteAllBytes(path, bytes);
     }
@@ -83,7 +93,14 @@ internal sealed class McpSkillListCache
         ArgumentException.ThrowIfNullOrEmpty(server);
         try
         {
-            File.Delete(PathOf(server));
+            if (!Directory.Exists(Folder)) return;
+            var legacy = PathOf(server, fingerprint: null);
+            if (File.Exists(legacy)) File.Delete(legacy);
+            var prefix = FilePrefix(server, legacy: false) + "-";
+            foreach (var file in Directory.EnumerateFiles(Folder, prefix + "*.json"))
+            {
+                File.Delete(file);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -117,12 +134,24 @@ internal sealed class McpSkillListCache
             && JsonSerializer.Serialize(left.Skills, McpSkillListCacheJsonContext.Default.IReadOnlyListMcpSkillEntry)
                 == JsonSerializer.Serialize(right.Skills, McpSkillListCacheJsonContext.Default.IReadOnlyListMcpSkillEntry);
 
-    private string PathOf(string server)
+    private string PathOf(string server, string? fingerprint)
     {
-        var name = new StringBuilder(server.Length);
-        foreach (var character in server) name.Append(char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' ? character : '_');
+        var validFingerprint = fingerprint is { Length: 32 } && fingerprint.All(char.IsAsciiHexDigit);
+        var prefix = FilePrefix(server, legacy: !validFingerprint);
+        return Path.Combine(Folder, validFingerprint ? $"{prefix}-{fingerprint![..12]}.json" : $"{prefix}.json");
+    }
+
+    private static string FilePrefix(string server, bool legacy)
+    {
+        var length = legacy ? server.Length : Math.Min(server.Length, 160);
+        var name = new StringBuilder(length);
+        foreach (var character in server.AsSpan(0, length))
+        {
+            name.Append(char.IsAsciiLetterOrDigit(character) || character is '-' or '_' || (legacy && character == '.') ? character : '_');
+        }
+
         // Two keys that differ only by characters left out still have files of their own.
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(server)))[..8];
-        return Path.Combine(Folder, $"{name}-{hash}.json");
+        return $"{name}-{hash}";
     }
 }

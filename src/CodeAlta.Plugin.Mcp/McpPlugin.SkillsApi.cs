@@ -77,8 +77,13 @@ public sealed partial class McpPlugin
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         if (_skills is null) return [];
-        var projectDirectory = string.IsNullOrWhiteSpace(request.ProjectDirectory) ? null : request.ProjectDirectory;
-        var runtimeRequest = new McpRuntimeRequest { ProjectDirectory = projectDirectory, Home = _home, SpaceId = request.SpaceId };
+        string? sessionProject = null;
+        string? sessionWorkspace = null;
+        var hasScope = request.SessionId is { Length: > 0 } session
+            && _activationState.TryGetSessionScope(McpActivationState.ResolveScopeKey(session, null), out sessionProject, out sessionWorkspace);
+        var projectDirectory = hasScope ? sessionProject : (string.IsNullOrWhiteSpace(request.ProjectDirectory) ? null : request.ProjectDirectory);
+        var workspaceDirectory = hasScope ? sessionWorkspace : projectDirectory;
+        var runtimeRequest = new McpRuntimeRequest { ProjectDirectory = projectDirectory, WorkspaceDirectory = workspaceDirectory, Home = _home, SpaceId = request.SpaceId };
         IReadOnlyList<McpCachedSkillList> lists;
         await using (var runtime = _connections.CreateRuntime(_home))
         {
@@ -90,7 +95,7 @@ public sealed partial class McpPlugin
         return [.. lists.Select(list =>
         {
             var effective = definitions.GetValueOrDefault(list.Server);
-            var fingerprint = effective is null ? list.Fingerprint : McpToolListCache.Fingerprint(effective.Definition);
+            var fingerprint = effective is null ? list.Fingerprint : McpToolListCache.Fingerprint(effective.Definition, workspaceDirectory, _home);
             var serverPolicy = policy.Servers.GetValueOrDefault(list.Server);
             return new McpServerSkills(list.Server, list.ListedAt, [.. list.Skills.OrderBy(static skill => skill.Uri, StringComparer.Ordinal).Select(skill => new McpSkillInfo(
                 list.Server, skill.Name, skill.Description, skill.Uri, McpApps.AsElement(skill.Frontmatter)!.Value,
@@ -120,11 +125,15 @@ public sealed partial class McpPlugin
         ArgumentException.ThrowIfNullOrWhiteSpace(uri);
         if (_skills is not { } skills) return new McpSkillContent(null, false, "This host does not load the skills of MCP servers.");
         if (!McpSkillValidator.TrySplitUri(uri, out _, out _)) return new McpSkillContent(null, false, "This is not the URI of the `SKILL.md` of a skill.");
+        string? sessionProject = null;
+        string? sessionWorkspace = null;
+        var hasScope = request.SessionId is { Length: > 0 } session
+            && _activationState.TryGetSessionScope(McpActivationState.ResolveScopeKey(session, null), out sessionProject, out sessionWorkspace);
         var runtimeRequest = new McpRuntimeRequest
         {
-            // The project the session's runs gave: the connection its activation used.
-            ProjectDirectory = (request.SessionId is { Length: > 0 } session ? _activationState.GetProjectDirectory(McpActivationState.ResolveScopeKey(session, null)) : null)
-                ?? request.ProjectDirectory,
+            // The project and workspace the session's runs gave: the connection its activation used.
+            ProjectDirectory = hasScope ? sessionProject : request.ProjectDirectory,
+            WorkspaceDirectory = hasScope ? sessionWorkspace : request.ProjectDirectory,
             Home = _home,
             SpaceId = request.SpaceId,
             Environment = await SessionEnvironmentAsync(request.SessionId, cancellationToken).ConfigureAwait(false),

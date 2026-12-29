@@ -26,6 +26,10 @@ Server definitions (how to start or reach a server) and policy (whether and how 
   `McpPolicyWriter`, which edits the one line it owns and keeps comments. Definitions stay shareable with other tools.
 - **Variables.** `${NAME}` and `${NAME:-default}` in command, arguments, folder, URL, environment and headers are
   resolved when the server starts; a missing one is a diagnostic, never the literal placeholder sent to a server.
+  Folder placeholders (`${workspaceFolder}`, `${workspaceFolderBasename}`, `${userHome}`, `${pathSeparator}`, `${/}`)
+  resolve at startup in both global and project `mcp.json` files without rewriting the file; `${workspaceFolder}` and
+  `${workspaceFolderBasename}` require a project folder (`workspace_folder_required`) and isolate runtime and tool/skill
+  caches per resolved folder.
 - **Spaces.** `[plugins.mcp.servers.<key>] spaces` is read from the global file only, so a repository cannot widen a
   space. The space is checked before enablement and before any cached connection (`server_not_in_space`), for tools,
   activations, prompt and calls alike.

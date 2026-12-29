@@ -285,15 +285,40 @@ internal sealed class McpActivationState
         }
     }
 
-    // The project folder the runs of a session start their servers for: its activations use the same one.
-    public void SetProjectDirectory(string scopeKey, string? projectDirectory)
+    // The project and active workspace folders the runs of a session start their servers for: its activations and
+    // alta mcp calls use the same scope (including an explicit projectless global scope where both are null).
+    public void SetSessionScope(string scopeKey, string? projectDirectory, string? workspaceDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
         lock (_syncRoot)
         {
-            GetOrCreateScope(scopeKey).ProjectDirectory = string.IsNullOrWhiteSpace(projectDirectory) ? null : projectDirectory;
+            var state = GetOrCreateScope(scopeKey);
+            state.HasSessionScope = true;
+            state.ProjectDirectory = string.IsNullOrWhiteSpace(projectDirectory) ? null : projectDirectory;
+            state.WorkspaceDirectory = string.IsNullOrWhiteSpace(workspaceDirectory) ? null : workspaceDirectory;
         }
     }
+
+    public bool TryGetSessionScope(string scopeKey, out string? projectDirectory, out string? workspaceDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
+        lock (_syncRoot)
+        {
+            if (_scopes.TryGetValue(scopeKey, out var state) && state.HasSessionScope)
+            {
+                projectDirectory = state.ProjectDirectory;
+                workspaceDirectory = state.WorkspaceDirectory;
+                return true;
+            }
+        }
+
+        projectDirectory = null;
+        workspaceDirectory = null;
+        return false;
+    }
+
+    public void SetProjectDirectory(string scopeKey, string? projectDirectory)
+        => SetSessionScope(scopeKey, projectDirectory, projectDirectory);
 
     public string? GetProjectDirectory(string scopeKey)
     {
@@ -378,7 +403,11 @@ internal sealed class McpActivationState
 
         public Dictionary<string, int> ToolCounts { get; } = new(StringComparer.Ordinal);
 
+        public bool HasSessionScope { get; set; }
+
         public string? ProjectDirectory { get; set; }
+
+        public string? WorkspaceDirectory { get; set; }
 
         public Dictionary<(string Server, string Uri), McpHeldSkill> HeldSkills { get; } = [];
     }
