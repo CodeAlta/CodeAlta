@@ -74,7 +74,7 @@ internal sealed class CodeAltaOwnedServices : IAsyncDisposable
                 await toolEndpoints.DisposeAsync().ConfigureAwait(false);
             },
             _modelsDevCatalogService.DisposeAsync,
-            LogManager.Shutdown,
+            static () => _ = LogManager.Shutdown(),
             ownsLogging);
     }
 
@@ -282,7 +282,7 @@ internal sealed class CodeAltaOwnedServices : IAsyncDisposable
                 creationFailure,
                 () => sharedHost?.DisposeAsync() ?? ValueTask.CompletedTask,
                 () => modelsDevCatalogService?.DisposeAsync() ?? ValueTask.CompletedTask,
-                LogManager.Shutdown,
+                static () => _ = LogManager.Shutdown(),
                 ownsLogging).ConfigureAwait(false);
             throw;
         }

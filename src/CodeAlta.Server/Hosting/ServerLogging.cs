@@ -142,7 +142,7 @@ internal sealed class ServerLogFile : IDisposable
 
         var config = new LogManagerConfig
         {
-            AsyncErrorHandler = static failure => Console.Error.WriteLine($"altaserver: logging: {failure.Message}"),
+            ErrorHandler = static failure => Console.Error.WriteLine($"altaserver: logging: {failure.Exception.Message}"),
         };
         // The filters of the server's log decide what is kept (information and above, the warnings of ASP.NET Core).
         config.RootLogger.MinimumLevel = XenoAtom.Logging.LogLevel.All;

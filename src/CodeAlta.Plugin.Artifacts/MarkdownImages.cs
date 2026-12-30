@@ -65,15 +65,15 @@ internal static class MarkdownImages
         {
             if (Source(image.Path) is not { } data)
             {
-                var text = TextOf(image.PlainAlt, image.Alt);
+                var text = TextOf(image.PlainAltText, image.AltText);
                 if (!string.IsNullOrEmpty(image.Caption)) text = text.Length == 0 ? image.Caption : $"{text}: {image.Caption}";
                 var inlines = new InlineSequence();
-                return new ParagraphBlock(string.IsNullOrEmpty(image.LinkUrl) ? inlines.Text(text) : inlines.Link(text.Length == 0 ? image.LinkUrl : text, image.LinkUrl, image.LinkTitle, null, null));
+                return new ParagraphBlock(string.IsNullOrEmpty(image.Hyperlink) ? inlines.Text(text) : inlines.Link(text.Length == 0 ? image.Hyperlink : text, image.Hyperlink, image.LinkTitle, null, null));
             }
 
-            Unlinked(image.LinkUrl);
+            Unlinked(image.Hyperlink);
             // The image is made again from what it shows: what else it named (another file for another screen) is not kept.
-            return new ImageBlock(data, image.Alt, image.Title, image.Width, image.Height, null, null, null, null, image.PlainAlt) { Caption = image.Caption };
+            return new ImageBlock(data, image.AltText, image.Title, image.Width, image.Height, null, null, null, null, image.PlainAltText) { Caption = image.Caption };
         }
 
         // An image in a text, with its data; or the text that stands for it. Anything else is kept as it is.
@@ -82,16 +82,16 @@ internal static class MarkdownImages
             switch (node)
             {
                 case ImageInline image:
-                    return Source(image.Src) is { } data ? new ImageInline(image.Alt, data, image.Title, image.PlainAlt) : new MarkdownTextRun(TextOf(image.PlainAlt, image.Alt));
+                    return Source(image.Src) is { } data ? new ImageInline(image.AltText, data, image.Title, image.PlainAltText) : new MarkdownTextRun(TextOf(image.PlainAltText, image.AltText));
                 case ImageLinkInline image:
                     if (Source(image.ImageUrl) is not { } linked)
                     {
-                        var text = TextOf(image.PlainAlt, image.Alt);
-                        return new LinkInline(text.Length == 0 ? image.LinkUrl : text, image.LinkUrl, image.LinkTitle, null, null);
+                        var text = TextOf(image.PlainAltText, image.AltText);
+                        return new LinkInline(text.Length == 0 ? image.Hyperlink : text, image.Hyperlink, image.LinkTitle, null, null);
                     }
 
-                    Unlinked(image.LinkUrl);
-                    return new ImageInline(image.Alt, linked, image.Title, image.PlainAlt);
+                    Unlinked(image.Hyperlink);
+                    return new ImageInline(image.AltText, linked, image.Title, image.PlainAltText);
                 default:
                     return node;
             }

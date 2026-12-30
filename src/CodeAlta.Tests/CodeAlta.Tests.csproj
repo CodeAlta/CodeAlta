@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="DocumentFormat.OpenXml" />
     <PackageReference Include="MSTest" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />

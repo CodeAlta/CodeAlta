@@ -138,8 +138,8 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
         Driver.OnConnectionLost.AddObserver(_ => _lost = true);
         Driver.BrowsingContext.OnContextCreated.AddObserver(item =>
         {
-            if (item.Parent is { } parent && _owners.TryGetValue(parent, out var owner)) _owners[item.BrowsingContextId] = owner;
-            foreach (var context in _contexts.Keys) context.OnContextCreated(item.BrowsingContextId, item.Parent, item.OriginalOpener, item.UserContextId);
+            if (item.ParentId is { } parent && _owners.TryGetValue(parent, out var owner)) _owners[item.BrowsingContextId] = owner;
+            foreach (var context in _contexts.Keys) context.OnContextCreated(item.BrowsingContextId, item.ParentId, item.OriginalOpenerId, item.UserContextId);
         });
         Driver.BrowsingContext.OnContextDestroyed.AddObserver(item =>
         {
@@ -174,7 +174,9 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
     {
         if (Volatile.Read(ref _supportedEvents) is { } known)
         {
-            await Driver.Session.SubscribeAsync(new SubscribeCommandParameters(known, contexts: [contextId])).ConfigureAwait(false);
+            var parameters = new SubscribeCommandParameters(known);
+            parameters.BrowsingContextIds.Add(contextId);
+            await Driver.Session.SubscribeAsync(parameters).ConfigureAwait(false);
             return;
         }
 
@@ -183,7 +185,9 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
         {
             try
             {
-                await Driver.Session.SubscribeAsync(new SubscribeCommandParameters([name], contexts: [contextId])).ConfigureAwait(false);
+                var parameters = new SubscribeCommandParameters([name]);
+                parameters.BrowsingContextIds.Add(contextId);
+                await Driver.Session.SubscribeAsync(parameters).ConfigureAwait(false);
                 supported.Add(name);
             }
             catch (WebDriverBiDiException)
@@ -234,7 +238,7 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
                 {
                     DownloadBehavior = options.DownloadDirectory is { } folder ? new BrowserModule.DownloadBehaviorAllowed(folder) : new BrowserModule.DownloadBehaviorDenied(),
                 };
-                download.UserContexts.Add(userContext);
+                download.UserContextIds.Add(userContext);
                 await Driver.Browser.SetDownloadBehaviorAsync(download).ConfigureAwait(false);
             }
             catch (WebDriverBiDiException) when (options.Sandboxed)

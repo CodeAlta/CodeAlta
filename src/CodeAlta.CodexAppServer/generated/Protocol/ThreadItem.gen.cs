@@ -60,6 +60,9 @@ public partial record ThreadItem
     {
         [JsonPropertyName("delivery")]
         public AgentMessageDelivery? Delivery { get; set; }
+        /// <summary>File location captured with this message. Older history may lack this information.</summary>
+        [JsonPropertyName("fileEnvironment")]
+        public MessageFileEnvironment? FileEnvironment { get; set; }
         [JsonPropertyName("id")]
         public string Id { get; set; } = string.Empty;
         [JsonPropertyName("memoryCitation")]
@@ -78,6 +81,12 @@ public partial record ThreadItem
     {
         [JsonPropertyName("id")]
         public string Id { get; set; } = string.Empty;
+        /// <summary>A delivery to an active turn can be a prompt, but cannot open its summary.</summary>
+        [JsonPropertyName("isSteer")]
+        public bool? IsSteer { get; set; }
+        /// <summary>Sender-provided classification. Absent or null for unclassified outputs.</summary>
+        [JsonPropertyName("kind")]
+        public FunctionCallOutputKind? Kind { get; set; }
         [JsonPropertyName("name")]
         public string Name { get; set; } = string.Empty;
         [JsonPropertyName("namespace")]

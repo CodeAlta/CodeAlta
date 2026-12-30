@@ -89,7 +89,7 @@ internal sealed class BiDiPage : IBrowserPage
         try
         {
             var collector = new AddDataCollectorCommandParameters(10 * 1024 * 1024, DataType.Response, DataType.Request);
-            collector.Contexts.Add(Id);
+            collector.BrowsingContextIds.Add(Id);
             _collector = (await Driver.Network.AddDataCollectorAsync(collector).ConfigureAwait(false)).CollectorId;
         }
         catch (WebDriverBiDiException)
@@ -101,7 +101,7 @@ internal sealed class BiDiPage : IBrowserPage
         if (options.Intercepts)
         {
             var intercept = new AddInterceptCommandParameters(InterceptPhase.BeforeRequestSent);
-            intercept.Contexts.Add(Id);
+            intercept.BrowsingContextIds.Add(Id);
             if (!options.GateDocuments)
             {
                 foreach (var pattern in LoopbackPatterns(options)) intercept.UrlPatterns.Add(pattern);
@@ -208,7 +208,7 @@ internal sealed class BiDiPage : IBrowserPage
         var stack = FormatStack(item.StackTrace);
         var line = top is null ? 0 : (int)top.LineNumber + 1;
         var column = top is null ? 0 : (int)top.ColumnNumber + 1;
-        if (item.Method is { } method && item.Arguments is { } values)
+        if (item.TryAs<ConsoleEntryAddedEventArgs>(out var console) && console.Method is { } method && console.Arguments is { } values)
         {
             var arguments = values.Select(Describe).ToArray();
             var type = method switch { "warning" => "warn", _ => method };
@@ -359,7 +359,7 @@ internal sealed class BiDiPage : IBrowserPage
         {
             // A Firefox that does not reload without its cache yet: the cache of the tab is bypassed for the reload.
             var bypass = new SetCacheBehaviorCommandParameters(CacheBehavior.Bypass);
-            bypass.Contexts.Add(Id);
+            bypass.BrowsingContextIds.Add(Id);
             await Driver.Network.SetCacheBehaviorAsync(bypass).ConfigureAwait(false);
             try
             {
@@ -369,7 +369,7 @@ internal sealed class BiDiPage : IBrowserPage
             finally
             {
                 var restore = new SetCacheBehaviorCommandParameters(CacheBehavior.Default);
-                restore.Contexts.Add(Id);
+                restore.BrowsingContextIds.Add(Id);
                 await Driver.Network.SetCacheBehaviorAsync(restore).ConfigureAwait(false);
             }
 
@@ -452,7 +452,7 @@ internal sealed class BiDiPage : IBrowserPage
             EvaluateResult result;
             try
             {
-                var call = new CallFunctionCommandParameters(CallFunction, Sandbox(frame), awaitPromise: true);
+                var call = new CallFunctionCommandParameters(CallFunction, awaitPromise: true, Sandbox(frame));
                 call.Arguments.Add(LocalValue.String(operation));
                 call.Arguments.Add(LocalValue.String(optionsJson));
                 result = await Driver.Script.CallFunctionAsync(call).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -485,7 +485,7 @@ internal sealed class BiDiPage : IBrowserPage
 
     private async Task<RemoteValue> CallInSandboxAsync(BrowserFrame frame, string function, string uid, CancellationToken cancellationToken)
     {
-        var call = new CallFunctionCommandParameters(function, Sandbox(frame), awaitPromise: false);
+        var call = new CallFunctionCommandParameters(function, awaitPromise: false, Sandbox(frame));
         call.Arguments.Add(LocalValue.String(uid));
         var result = await Driver.Script.CallFunctionAsync(call).WaitAsync(cancellationToken).ConfigureAwait(false);
         if (result is EvaluateResultException failure) throw new BrowserToolException("stale", ExceptionText(failure.ExceptionDetails));
@@ -525,7 +525,7 @@ internal sealed class BiDiPage : IBrowserPage
             {
                 var wrapped = "async function (...args) { const fn = (\n" + source + "\n); const value = await fn(...args); " +
                     "if (value === undefined) return '" + Undefined + "'; const json = JSON.stringify(value); return json === undefined ? '" + Undefined + "' : json; }";
-                var call = new CallFunctionCommandParameters(wrapped, new ContextTarget(frame.Key), awaitPromise: true) { UserActivation = !_owner.Options.Sandboxed };
+                var call = new CallFunctionCommandParameters(wrapped, awaitPromise: true, new ContextTarget(frame.Key)) { UserActivation = !_owner.Options.Sandboxed };
                 foreach (var (argumentFrame, uid) in arguments) call.Arguments.Add(await ElementAsync(argumentFrame, uid, BrowserAgent.ElementFunction, cancellationToken).ConfigureAwait(false));
                 result = await Driver.Script.CallFunctionAsync(call).WaitAsync(cancellationToken).ConfigureAwait(false);
                 if (result is EvaluateResultException failure) throw new BrowserToolException("script-error", ExceptionText(failure.ExceptionDetails));
@@ -555,7 +555,7 @@ internal sealed class BiDiPage : IBrowserPage
             case NumberRemoteValue number: return double.IsFinite(number.Value) ? number.Value.ToString("R", CultureInfo.InvariantCulture) : "null";
             case BooleanRemoteValue boolean: return boolean.Value ? "true" : "false";
             case ObjectReferenceRemoteValue { Handle: { } handle }:
-                var call = new CallFunctionCommandParameters("function () { const json = JSON.stringify(this); return json === undefined ? '" + Undefined + "' : json; }", new ContextTarget(frame.Key), awaitPromise: false)
+                var call = new CallFunctionCommandParameters("function () { const json = JSON.stringify(this); return json === undefined ? '" + Undefined + "' : json; }", awaitPromise: false, new ContextTarget(frame.Key))
                 {
                     ThisObject = new RemoteObjectReference(handle),
                 };
@@ -573,7 +573,7 @@ internal sealed class BiDiPage : IBrowserPage
     public async Task<IAsyncDisposable> AddInitScriptAsync(string source, CancellationToken cancellationToken)
     {
         var preload = new AddPreloadScriptCommandParameters("() => {\n" + source + "\n}");
-        preload.Contexts.Add(Id);
+        preload.BrowsingContextIds.Add(Id);
         var added = await Driver.Script.AddPreloadScriptAsync(preload).WaitAsync(cancellationToken).ConfigureAwait(false);
         return new Preload(Driver, added.PreloadScriptId);
     }
@@ -602,7 +602,7 @@ internal sealed class BiDiPage : IBrowserPage
 
     private static PointerSourceActions Mouse() => new("mouse") { Parameters = new PointerParameters { PointerType = PointerType.Mouse } };
 
-    private static PointerMoveAction MoveTo(double x, double y) => new() { X = Math.Round(x), Y = Math.Round(y), Origin = Origin.Viewport };
+    private static PointerMoveAction MoveTo(double x, double y) => new(Math.Round(x), Math.Round(y)) { Origin = Origin.Viewport };
 
     private Task PerformAsync(SourceActions actions, CancellationToken cancellationToken, string? context = null)
     {
@@ -684,10 +684,10 @@ internal sealed class BiDiPage : IBrowserPage
     {
         var parameters = new CaptureScreenshotCommandParameters(Id)
         {
-            Format = new ImageFormat { Type = $"image/{request.Format}", Quality = request.Format == "png" || request.Quality is null ? null : request.Quality / 100.0 },
+            Format = new ImageFormat($"image/{request.Format}") { Quality = request.Format == "png" || request.Quality is null ? null : request.Quality / 100.0 },
             Origin = request.FullPage || request.Clip is not null ? ScreenshotOrigin.Document : ScreenshotOrigin.Viewport,
         };
-        if (request.Clip is { } box) parameters.Clip = new BoxClipRectangle { X = box.X, Y = box.Y, Width = Math.Max(1, box.Width), Height = Math.Max(1, box.Height) };
+        if (request.Clip is { } box) parameters.Clip = new BoxClipRectangle(box.X, box.Y, Math.Max(1, box.Width), Math.Max(1, box.Height));
         if (request is { FullPage: true, MaximumPixels: { } most })
         {
             // What is captured is the box measured here, whatever the page becomes after.
@@ -695,7 +695,7 @@ internal sealed class BiDiPage : IBrowserPage
             using var size = JsonDocument.Parse(measured ?? "[1,1]");
             var (width, height) = (Math.Max(1, size.RootElement[0].GetDouble()), Math.Max(1, size.RootElement[1].GetDouble()));
             if (width * height > most) throw new BrowserToolException("too-large", $"The page is {width:0} by {height:0} pixels: more than a picture of it holds ({most:N0} pixels).");
-            parameters.Clip = new BoxClipRectangle { X = 0, Y = 0, Width = width, Height = height };
+            parameters.Clip = new BoxClipRectangle(0, 0, width, height);
         }
 
         var shot = await Driver.BrowsingContext.CaptureScreenshotAsync(parameters).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -748,7 +748,7 @@ internal sealed class BiDiPage : IBrowserPage
         {
             try
             {
-                var data = await Driver.Network.GetDataAsync(new GetDataCommandParameters(entry.RequestId, type) { CollectorId = _collector }).WaitAsync(cancellationToken).ConfigureAwait(false);
+                var data = await Driver.Network.GetDataAsync(new GetDataCommandParameters(type, entry.RequestId) { CollectorId = _collector }).WaitAsync(cancellationToken).ConfigureAwait(false);
                 if (data.Bytes.Type == BytesValueType.String) return data.Bytes.Value;
                 return type == DataType.Request || Cdp.CdpPage.IsTextual(entry.MimeType) ? Encoding.UTF8.GetString(Convert.FromBase64String(data.Bytes.Value)) : "<binary data>";
             }
@@ -771,9 +771,8 @@ internal sealed class BiDiPage : IBrowserPage
             var windows = await Driver.Browser.GetClientWindowsAsync(new BrowserModule.GetClientWindowsCommandParameters()).WaitAsync(cancellationToken).ConfigureAwait(false);
             var window = windows.ClientWindows.First(item => item.ClientWindowId == windowId);
             var (innerWidth, innerHeight) = await ViewportAsync(cancellationToken).ConfigureAwait(false);
-            await Driver.Browser.SetClientWindowStateAsync(new BrowserModule.SetClientWindowStateCommandParameters(windowId)
+            await Driver.Browser.SetClientWindowStateAsync(new BrowserModule.SetClientWindowStateRectCommandParameters(windowId)
             {
-                State = BrowserModule.ClientWindowState.Normal,
                 Width = (ulong)Math.Max(1, width + (long)window.Width - innerWidth),
                 Height = (ulong)Math.Max(1, height + (long)window.Height - innerHeight),
             }).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -783,7 +782,7 @@ internal sealed class BiDiPage : IBrowserPage
         catch (Exception exception) when (exception is WebDriverBiDiException or InvalidOperationException)
         {
             // A browser that cannot size its windows, as when it is headless: the viewport takes the size.
-            await Driver.BrowsingContext.SetViewportAsync(new SetViewportCommandParameters { BrowsingContextId = Id, Viewport = new Viewport { Width = (ulong)width, Height = (ulong)height } }).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await Driver.BrowsingContext.SetViewportAsync(new SetViewportCommandParameters { BrowsingContextId = Id, Viewport = new Viewport((ulong)width, (ulong)height) }).WaitAsync(cancellationToken).ConfigureAwait(false);
             return (width, height);
         }
     }
@@ -803,7 +802,7 @@ internal sealed class BiDiPage : IBrowserPage
         var viewport = new SetViewportCommandParameters { BrowsingContextId = Id };
         if (settings.Viewport is { } size)
         {
-            viewport.Viewport = new Viewport { Width = (ulong)size.Width, Height = (ulong)size.Height };
+            viewport.Viewport = new Viewport((ulong)size.Width, (ulong)size.Height);
             viewport.DevicePixelRatio = size.DeviceScaleFactor;
         }
 
@@ -811,14 +810,14 @@ internal sealed class BiDiPage : IBrowserPage
         await TryAsync(() =>
         {
             var touch = new SetTouchOverrideCommandParameters { MaxTouchPoints = settings.Viewport is { Touch: true } ? 5 : null };
-            touch.Contexts.Add(Id);
+            touch.BrowsingContextIds.Add(Id);
             return Driver.Emulation.SetTouchOverrideAsync(touch);
         }, settings.Viewport is { Touch: true } ? "touch" : null).ConfigureAwait(false);
 
         await TryAsync(() =>
         {
             var agent = new SetUserAgentOverrideCommandParameters { UserAgent = settings.UserAgent };
-            agent.Contexts.Add(Id);
+            agent.BrowsingContextIds.Add(Id);
             return Driver.Emulation.SetUserAgentOverrideAsync(agent);
         }, settings.UserAgent is null ? null : "the user agent").ConfigureAwait(false);
 
@@ -828,14 +827,14 @@ internal sealed class BiDiPage : IBrowserPage
             {
                 Coordinates = settings.Geolocation is { } point ? new GeolocationCoordinates(point.Latitude, point.Longitude) { Accuracy = 1 } : null,
             };
-            location.Contexts.Add(Id);
+            location.BrowsingContextIds.Add(Id);
             return Driver.Emulation.SetGeolocationOverrideAsync(location);
         }, settings.Geolocation is null ? null : "the geolocation").ConfigureAwait(false);
 
         await TryAsync(() =>
         {
             var conditions = new SetNetworkConditionsCommandParameters { NetworkConditions = settings.NetworkConditions == "Offline" ? new NetworkConditionsOffline() : null };
-            conditions.Contexts.Add(Id);
+            conditions.BrowsingContextIds.Add(Id);
             return Driver.Emulation.SetNetworkConditionsAsync(conditions);
         }, settings.NetworkConditions is null ? null : "the network conditions").ConfigureAwait(false);
 
@@ -843,14 +842,14 @@ internal sealed class BiDiPage : IBrowserPage
         await TryAsync(() =>
         {
             var media = new SetMediaFeaturesOverrideCommandParameters { Features = features ? MediaFeaturesOf(settings) : null };
-            media.Contexts.Add(Id);
+            media.BrowsingContextIds.Add(Id);
             return Driver.Emulation.SetMediaFeaturesOverrideAsync(media);
         }, features ? "the media features" : null).ConfigureAwait(false);
 
         if (settings.ExtraHeaders is { } headers)
         {
             var extra = new SetExtraHeadersCommandParameters();
-            extra.Contexts.Add(Id);
+            extra.BrowsingContextIds.Add(Id);
             foreach (var (name, value) in headers) extra.Headers.Add(new Header(name, value));
             await TryAsync(() => Driver.Network.SetExtraHeadersAsync(extra), headers.Count == 0 ? null : "extra headers").ConfigureAwait(false);
         }

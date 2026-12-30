@@ -104,16 +104,19 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter, IArtifactFlow
         // read as a block of its own, an image at the start of a line would take the place of the whole line.
         using var page = MarkdownDocument.Parse(Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0)), new MarkdownLoadOptions { StandaloneImageBlocks = false });
         MarkdownImages.Embed(page, folder, entry, MaximumImageCharacters, losses.Add, cancellationToken);
+        OfficeConversionReport? report = null;
         var options = new MarkdownWordExportOptions
         {
             // The images of the page hold their data now, and no other image is left in it: the converter, which
             // looks for the file of an image it is given the address of, is given none.
-            AllowLocalImages = false, AllowRemoteImages = false, AllowDataUriImages = true, FallbackRemoteImagesToHyperlinks = false,
+            ImageSources = new OfficeImageSourcePolicy { IncludeLocalFiles = false, IncludeRemoteImages = false, IncludeDataUris = true },
+            FallbackRemoteImagesToHyperlinks = false,
+            OnReport = value => report = value,
         };
         cancellationToken.ThrowIfCancellationRequested();
-        using var word = page.ToWord(options, out OfficeConversionReport report, cancellationToken);
+        using var word = page.ToWord(options, cancellationToken);
         word.Save(target);
-        Report(report, folder, losses);
+        if (report is not null) Report(report, folder, losses);
     }
 
     private static void WriteHtml(string folder, string entry, Stream target, Losses losses, CancellationToken cancellationToken)
@@ -128,26 +131,28 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter, IArtifactFlow
         // Parse with HighFidelityPrint so @media print rules apply (e.g. showing all slides in a deck with page breaks
         // and hiding screen-only HUD overlays) and editable-layout projection runs in paged mode instead of exceeding
         // continuous image surface dimensions on long multi-page documents.
-        var parseOptions = HtmlConversionDocumentOptions.UntrustedDefaults;
+        var parseOptions = HtmlLoadOptions.UntrustedDefaults;
         parseOptions.Profile = HtmlConversionProfile.HighFidelityPrint;
         var parsed = HtmlConversionDocument.Parse(page.Html, parseOptions);
+        OfficeConversionReport? report = null;
         var options = HtmlWordExportOptions.UntrustedDefaults;
         options.HttpClient = none;
+        options.OnReport = value => report = value;
         cancellationToken.ThrowIfCancellationRequested();
         WordDocument word;
-        OfficeConversionReport report;
         try
         {
-            word = parsed.ToWord(options, out report, cancellationToken);
+            word = parsed.ToWord(options, cancellationToken);
         }
-        catch (InvalidOperationException ex) when (options.ImportEditableLayoutRegions && IsLayoutProjectionLimitFailure(ex))
+        catch (Exception ex) when (options.ImportEditableLayoutRegions && ex is InvalidOperationException or OfficeLimitExceededException && IsLayoutProjectionLimitFailure(ex))
         {
             // A page whose positioned/paged layout still exceeds the layout engine's surface or page-count bounds
             // converts cleanly in semantic document flow when editable layout projection is disabled.
             var fallback = HtmlWordExportOptions.UntrustedDefaults;
             fallback.HttpClient = none;
             fallback.ImportEditableLayoutRegions = false;
-            word = parsed.ToWord(fallback, out report, cancellationToken);
+            fallback.OnReport = value => report = value;
+            word = parsed.ToWord(fallback, cancellationToken);
             losses.Add(new("export.docx.layout-simplified",
                 "Positioned or floating CSS layout exceeded Word layout projection bounds and was converted in semantic document flow."));
         }
@@ -157,10 +162,10 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter, IArtifactFlow
             cancellationToken.ThrowIfCancellationRequested();
             word.Save(target);
         }
-        Report(report, folder, losses);
+        if (report is not null) Report(report, folder, losses);
     }
 
-    private static bool IsLayoutProjectionLimitFailure(InvalidOperationException exception)
+    private static bool IsLayoutProjectionLimitFailure(Exception exception)
         => exception.Message.Contains("maximum image surface dimensions", StringComparison.OrdinalIgnoreCase)
            || exception.Message.Contains("maximum page count", StringComparison.OrdinalIgnoreCase);
 

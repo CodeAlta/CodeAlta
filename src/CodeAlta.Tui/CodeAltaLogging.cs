@@ -39,11 +39,11 @@ internal static class CodeAltaLogging
         var fileWriterOptions = CreateFileWriterOptions(homeRoot);
         var config = new LogManagerConfig
         {
-            AsyncErrorHandler = static exception =>
+            ErrorHandler = static error =>
             {
                 try
                 {
-                    Terminal.Error.WriteLine($"[CodeAlta logging] {exception}");
+                    Terminal.Error.WriteLine($"[CodeAlta logging] {error.Exception}");
                 }
                 catch
                 {

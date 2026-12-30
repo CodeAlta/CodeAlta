@@ -11,19 +11,22 @@ namespace CodeAlta.Acp;
 /// 
 /// This capability is not part of the spec yet, and may be removed or changed at any point.
 /// 
-/// Request parameters for forking an existing session.
+/// Parameters for [forking a session](https://agentclientprotocol.com/protocol/v1/draft/session-fork)
+/// with an Agent that advertises `sessionCapabilities.fork`.
 /// 
-/// Creates a new session from the history of an existing one. The source session
-/// does not change.
+/// The new session starts with all of the source session's history before the
+/// fork point and nothing after it.
 /// 
-/// Only available if the Agent supports the `sessionCapabilities.fork` capability.
+/// Forking leaves the source session and its cursors unchanged. The new
+/// session does not inherit those cursors. If the same `cursorId` appears
+/// in both sessions, it identifies a separate cursor in each.
 /// </summary>
 public sealed partial record ForkSessionRequest
 {
     /// <summary>The working directory for this session. Must be an absolute path.</summary>
     [JsonPropertyName("cwd")]
     public string Cwd { get; set; } = string.Empty;
-    /// <summary>The ID of the session to fork.</summary>
+    /// <summary>The ID of the source session.</summary>
     [JsonPropertyName("sessionId")]
     public SessionId SessionId { get; set; } = default!;
     /// <summary>Additional workspace roots to activate for this session. Each path MUST be absolute.  When omitted or empty, no additional roots are activated. When non-empty, this is the complete resulting additional-root list for the forked session.</summary>
@@ -32,7 +35,7 @@ public sealed partial record ForkSessionRequest
     /// <summary>Initial values for the forked session's configuration options.  Clients MUST NOT send `configOptions` unless the Agent advertises `sessionCapabilities.options`. When they include the field, they MUST send an array. Omit it or send `[]` to use the configuration the fork would otherwise start with.  The Agent applies the entries in order to the fork's starting configuration, as if the Client had called `session/set_config_option` once per entry after setup.  The Agent MUST reject the request with `-32602` (Invalid params) if an entry does not match the schema or two entries have the same `configId`. It MUST ignore an entry if the `configId` is unknown, the `type` does not match the option, or the option does not accept the value at that point.  The Agent MUST return the values the session actually has in `configOptions` in the response. It SHOULD NOT send `config_option_update` notifications for these entries. It SHOULD NOT send other `session/update` notifications caused by these entries before it responds.</summary>
     [JsonPropertyName("configOptions")]
     public List<InitialSessionConfigOption>? ConfigOptions { get; set; }
-    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  The session cursor to fork at. The new session's history is the source session's history before the cursor.  Optional. Omitted and `null` are equivalent. Without it, the Agent chooses the position to fork at. The Agent MUST NOT reject the request only because it has no `cursorId`, and SHOULD fork at the latest position it can. Clients SHOULD send it when they hold a cursor that advertises `capabilities.fork` for the position they want.  Clients MUST only send the ID of a cursor that the Agent announced on the source session and that currently advertises `capabilities.fork`. The Agent rejects any other ID with `-32602`.</summary>
+    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  The ID of the cursor that marks the fork point. The fork point stays fixed as the source session continues.  Optional. Omitted and `null` are equivalent. The Agent MUST NOT reject a request solely because it has no `cursorId`.  Without a `cursorId`, the Agent chooses the fork point and SHOULD use the latest available position. When no work is running, this is the end of the history the Agent holds for the source session.  Clients SHOULD send a `cursorId` when they have a cursor that advertises `capabilities.fork` for the position they want. Clients MUST only send the ID of a cursor that the Agent announced on the source session and that currently advertises `capabilities.fork`. The Agent rejects any other ID with `-32602` (Invalid params).</summary>
     [JsonPropertyName("cursorId")]
     public CursorId? CursorId { get; set; }
     /// <summary>List of MCP servers to connect to for this session.</summary>

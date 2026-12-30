@@ -11,14 +11,15 @@ namespace CodeAlta.Acp;
 /// 
 /// This capability is not part of the spec yet, and may be removed or changed at any point.
 /// 
-/// Response from forking an existing session.
+/// Result of `session/fork`. The new session is active on this connection.
 /// 
-/// The new session is active once the Agent responds. The response carries none
-/// of the copied history. A Client that shows it calls `session/load` for the new session.
+/// The response does not include the copied history. If the Agent supports
+/// `loadSession`, the Client can call `session/load` with the new session's ID
+/// to replay that history.
 /// </summary>
 public sealed partial record ForkSessionResponse
 {
-    /// <summary>Unique identifier for the newly created forked session.</summary>
+    /// <summary>The ID of the new session.</summary>
     [JsonPropertyName("sessionId")]
     public SessionId SessionId { get; set; } = default!;
     /// <summary>Initial session configuration options if supported by the Agent.</summary>

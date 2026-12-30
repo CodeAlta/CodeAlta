@@ -11,11 +11,13 @@ namespace CodeAlta.Acp;
 /// 
 /// Only available if the Agent supports the `sessionCapabilities.title` capability.
 /// 
-/// The session does not need to be active on the connection, so Clients can rename sessions
-/// they found through `session/list`. A session that does not exist gets `-32002`.
+/// The Agent doesn't require the session to be active on this connection.
+/// If the session does not exist, the
+/// [recommended response](https://agentclientprotocol.com/protocol/v1/draft/error#unknown-sessions)
+/// is `-32002` (Resource not found) with `data.sessionId` set to `params.sessionId`.
 /// 
-/// The Agent responds once it has stored the title. After that, the Agent SHOULD NOT
-/// replace the title with one it generates.
+/// The Agent returns success only after storing the title. It SHOULD NOT
+/// replace the stored title with one it generates.
 /// 
 /// See protocol docs: [Setting a title](https://agentclientprotocol.com/protocol/v1/draft/session-titles#setting-a-title)
 /// </summary>

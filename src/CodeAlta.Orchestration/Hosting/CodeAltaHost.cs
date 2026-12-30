@@ -227,7 +227,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             DisposeAgentHubAsync,
             DisposeModelProvidersAsync,
             DisposePluginsAsync,
-            LogManager.Shutdown,
+            static () => _ = LogManager.Shutdown(),
             ownsPluginRuntime,
             ownsLogging);
         _disposeTask = ownedApplicationDatabase is null
@@ -1128,7 +1128,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                     () => agentHub?.DisposeAsync() ?? ValueTask.CompletedTask,
                     () => modelProviderRegistry?.DisposeAsync() ?? ValueTask.CompletedTask,
                     () => pluginRuntime?.DisposeAsync() ?? ValueTask.CompletedTask,
-                    LogManager.Shutdown,
+                    static () => _ = LogManager.Shutdown(),
                     ownsPluginRuntime,
                     ownsLogging).ConfigureAwait(false);
             }

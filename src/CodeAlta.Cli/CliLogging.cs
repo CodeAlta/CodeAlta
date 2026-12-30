@@ -26,7 +26,7 @@ internal static class CliLogging
         Directory.CreateDirectory(directory);
         var config = new LogManagerConfig
         {
-            AsyncErrorHandler = failure => output.Error($"altacli: logging: {failure.Message}"),
+            ErrorHandler = failure => output.Error($"altacli: logging: {failure.Exception.Message}"),
         };
         config.RootLogger.MinimumLevel = LogLevel.Warn;
         config.RootLogger.Writers.Add(CreateFileWriter(Path.Combine(directory, FileName)));
@@ -52,6 +52,7 @@ internal static class CliLogging
             AutoFlush = true, FileSizeLimitBytes = 10L * 1024 * 1024,
             RollingInterval = FileRollingInterval.Daily, RetainedFileCountLimit = 10,
             RollOnStartup = false,
+            FileShare = FileShare.ReadWrite,
             FailureMode = FileLogWriterFailureMode.Ignore,
         });
 

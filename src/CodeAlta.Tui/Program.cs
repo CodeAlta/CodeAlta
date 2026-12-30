@@ -81,7 +81,7 @@ internal partial class Program
 
         internal static StartupOwner CreateProduction() => new(
             static owner => owner._anchor = GCHandle.Alloc(owner, GCHandleType.Normal),
-            static owner => owner._anchor.Free()) { ShutdownLogging = LogManager.Shutdown };
+            static owner => owner._anchor.Free()) { ShutdownLogging = static () => _ = LogManager.Shutdown() };
 
         internal CodeAltaSingleInstanceGuard.AcquisitionEvidence<FileStream> GuardEvidence { get; } = new();
         internal IDisposable? AdmissionLease { get; private set; }

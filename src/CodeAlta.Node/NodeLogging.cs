@@ -39,7 +39,7 @@ internal static class NodeLogging
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var config = new LogManagerConfig
         {
-            AsyncErrorHandler = static failure => Console.Error.WriteLine($"altanode: logging: {failure.Message}"),
+            ErrorHandler = static failure => Console.Error.WriteLine($"altanode: logging: {failure.Exception.Message}"),
         };
         config.RootLogger.MinimumLevel = LogLevel.Warn;
         config.RootLogger.Writers.Add(new FileLogWriter(new FileLogWriterOptions(path)

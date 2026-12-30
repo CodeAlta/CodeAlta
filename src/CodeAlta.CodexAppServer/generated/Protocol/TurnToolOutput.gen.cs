@@ -12,6 +12,9 @@ public sealed partial record TurnToolOutput
     public string Name { get; set; } = string.Empty;
     [JsonPropertyName("output")]
     public FunctionCallOutputBody Output { get; set; } = default!;
+    /// <summary>Delegation and automation prompts require string output. Only an opening prompt can appear in a turn summary. Omit or pass null for legacy detection.</summary>
+    [JsonPropertyName("kind")]
+    public FunctionCallOutputKind? Kind { get; set; }
     [JsonPropertyName("namespace")]
     public string? Namespace { get; set; }
     /// <summary>Requests retention of this output in the thread's model history.</summary>

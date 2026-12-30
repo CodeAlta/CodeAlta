@@ -40,7 +40,7 @@ internal static class DesktopLogging
         Directory.CreateDirectory(directory);
         var config = new LogManagerConfig
         {
-            AsyncErrorHandler = static failure => Console.Error.WriteLine($"[CodeAlta desktop logging] {failure.Message}"),
+            ErrorHandler = static failure => Console.Error.WriteLine($"[CodeAlta desktop logging] {failure.Exception.Message}"),
         };
         config.RootLogger.MinimumLevel = LogLevel.Warn;
         var capture = new DesktopLogCapture();
