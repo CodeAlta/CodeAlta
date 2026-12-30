@@ -94,7 +94,7 @@ A script that runs steps or starts sessions is a workflow: it gets a block of it
 - What the run waits for, or until when it sleeps, shows on a line under the head.
 - What the script presented with `present()`, part after part as it comes, under the graph. A script that presents gets this block even without steps.
 
-**Open run** opens the tab of the run: its graph large, which you pan and zoom (a minimap shows once it is larger than the view); the sessions it started (title, step, state, duration, tokens; each opens its session); a timeline of its steps, each with its sessions under it, in the colors of their states; its result and its script. The tab is restored when CodeAlta starts again, while the run is still kept.
+**Open run** opens the tab of the run: its graph large, which you pan and zoom (a minimap shows once it is larger than the view); the sessions it started (title, step, state, duration, tokens; each opens its session); a timeline of its steps, each with its sessions under it, in the colors of their states; its expandable nested calls; its result and its script. The tab is restored when CodeAlta starts again, while the run is still kept.
 
 Even if the graph doesn't load, you can still read the session and use **Copy as Mermaid** in the block or the run tab. It copies the graph as a Mermaid `flowchart`, just like `alta workflow show <run-id> --format mermaid`.
 
@@ -105,9 +105,9 @@ Even if the graph doesn't load, you can still read the session and use **Copy as
 
 Click the card of a script without steps or sessions, or **Show the call** on a workflow, for the window of the call:
 
-- **Console**: the calls, and the result and output the model read.
-- **Script**: the code that ran.
-- **Details**: the records of the call.
+- **Console**: each nested call shows its target or command inline and expands to inspect its arguments, exit code and decoded multiline output. JSON results render in a readable **Formatted** view with a **Raw JSON** toggle.
+- **Script**: the code that ran, automatically pretty-printed when compact, with a **Formatted** / **Original** toggle that keeps exact line numbers for errors.
+- **Details**: the records of the call, showing tool execution time separately from total turn activity time.
 
 ## Long scripts
 

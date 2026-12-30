@@ -50,6 +50,11 @@ Click **Review** in the header of the changes to comment on lines of the diff, a
 
 ## History
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-git-history.webp" alt="CodeAlta Desktop Git tab in History mode showing branches, worktrees, remotes and tags on the left, the colored commit graph in the middle, and the commit inspector with changed files and diff below" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The Git view in <strong>History</strong> mode: branches, worktrees and remotes, the commit graph, and the commit inspector with its changed files and diff.</figcaption>
+</figure>
+
 The graph shows the newest commits first. Each branch has a line of its own color, and labels mark the branches, remote branches, tags and the commit that is checked out. The history is read page by page as you scroll, so a repository with a long history opens as fast as a small one.
 
 - **All branches**, **Current branch**, or **Show only this branch** in the menu of a branch choose what the graph shows. **First parent** follows only the main line: a merge stands for the commits it brought.
@@ -92,6 +97,11 @@ The header has the commands you use the most:
 The **Workspace** popover above the prompt copies the name of the branch, fetches, and pulls without leaving the session.
 
 ## Interactive rebase
+
+<figure class="alta-figure my-4" style="max-width: 44rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-git-rebase.webp" alt="The Interactive rebase dialog in CodeAlta Desktop showing commits with Pick, Reword, Squash and Fixup actions, reorder arrows, and an editable commit message" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Interactive rebase: reorder commits and pick, reword, squash, fixup or drop each one.</figcaption>
+</figure>
 
 **Interactive rebase from here…** in the menu of a commit rewrites the commits of the current branch, from that commit to the last one. Drag the commits, use the arrows, or press `Alt+Up`/`Alt+Down` to reorder and `P`, `R`, `S`, `F` or `D` to choose what happens to each:
 

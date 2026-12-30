@@ -183,6 +183,11 @@ The prompt toolbar shows compact gauges for the selected provider, with separate
 
 The quick view starts with **Favorites** on when you have favorite providers; turn it off to see all enabled providers that report usage. **Refresh usage** updates the providers in view. Each window has its own meter and reset time. Close the panel with **Close**, **Escape**, or a click outside it.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-provider-usage-quickview.webp" alt="The Provider usage quick view open above the prompt toolbar in CodeAlta Desktop, showing subscription meters for Claude, Copilot, Codex and Google Antigravity beside the compact toolbar gauge" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The compact usage gauge in the prompt toolbar and the <strong>Provider usage</strong> quick view across enabled providers.</figcaption>
+</figure>
+
 {.table}
 | Provider | What is shown | Where it comes from |
 |---|---|---|
