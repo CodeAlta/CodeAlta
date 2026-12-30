@@ -182,7 +182,7 @@ export function ClaudeCodePreviewPane({ tab, epoch, spaceId = null, api, preview
           : unavailable
           ? <p role="alert" className="notice claude-code-preview-unavailable">{t(previewUnavailableMessage(unavailable))}</p>
           : read && <History key={`${epoch}:${cliSessionId}`} sessionId={sessionId} observing={visible} read={read} live={refresh} onNotesChange={noop} onSettled={onSettled}
-            onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />}
+            onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} whenAtRest={timeline.whenAtRest} />}
       </div>
     </div>
     {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => timeline.jump()}><AppIcon name="arrowDown" size={14} />{t("Jump to latest visible")}</button>}

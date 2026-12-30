@@ -125,7 +125,7 @@ function Pane({ sessionId, observing, liveEnabled, liveRevision, running }: { se
         onScroll={event => timeline.scroll(event.currentTarget)} onWheel={timeline.wheel} onKeyDown={timeline.keyDown} onPointerDown={timeline.pointerDown}
         onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
         <History sessionId={sessionId} initialPage={timeline.initialPage} observing={observing} read={read as never} live={live} running={running} newestRequest={newest.requestRef} onNewestResult={newest.onResult} onNotesChange={noop} onSettled={onSettled}
-          onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />
+          onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} whenAtRest={timeline.whenAtRest} />
         <div id="fixture-stream" />
       </div>
       {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => { newest.cancel(); timeline.jump(); }}>Jump to latest visible</button>}

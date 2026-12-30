@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { edge, withCanvas, type Page } from "./statistics/browserHarness";
 import { testLimit } from "./testTime";
+import { scrollRestMilliseconds } from "./timelineScroll";
 
 // The timeline of a session in headless Edge, under the production content security policy and React StrictMode:
 // a reader who goes up gets the turns before the loaded ones, a chunk at a time, and stays on the rows in view.
@@ -161,6 +162,38 @@ test("going up in a timeline reads the turns before, a chunk at a time, and the 
     await wheel(page, -120);
     await pause(500);
     assert.equal(await page.evaluate(reads), all);
+  }, options);
+});
+
+test("a chunk that arrives while the reader scrolls joins the timeline once the scroll is at rest", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "the latest turn");
+    const rows = `document.querySelector('.messages').children.length`;
+    assert.equal(await page.evaluate(`olderFixture.showTurn(9)`), true);
+    await still(page);
+    await page.evaluate(`olderFixture.hold()`);
+    const first = await page.evaluate<number>(reads), before = await page.evaluate<number>(rows);
+    await wheel(page, -120);
+    await page.until(`${reads} === ${first + 1}`, "the read of the chunk before");
+    // The view keeps moving while the page arrives.
+    await page.evaluate(`window.sway = setInterval(() => { ${scroller}.scrollTop = ${scroller}.scrollTop === 200 ? 201 : 200; }, 20)`);
+    await page.evaluate(`olderFixture.release()`);
+    await pause(600);
+    assert.equal(await page.evaluate(rows), before, "no row joins a timeline that scrolls");
+    assert.equal(await page.evaluate(reads), first + 1, "the next page waits too");
+    await page.evaluate(`(() => {
+      const messages = document.querySelector('.messages'); let count = messages.children.length; window.joined = [];
+      new MutationObserver(() => { if (messages.children.length > count) { count = messages.children.length; window.joined.push(performance.now()); } }).observe(messages, { childList: true });
+      clearInterval(window.sway);
+    })()`);
+    const place = await page.evaluate<number>(promptTop(9));
+    await turnsFrom(page, 7, "the chunk before, once the scroll is at rest");
+    assert.equal(await page.evaluate(promptTop(9)), place, "the rows in view stayed where they were");
+    // The pages of the chunk do not follow each other at once: a scroll that starts while one is drawn is seen before the next.
+    const joined = await page.evaluate<number[]>(`window.joined`);
+    assert.ok(joined.length > 1, `the chunk is ${joined.length} pages`);
+    const gaps = joined.slice(1).map((time, index) => Math.round(time - joined[index]));
+    assert.ok(Math.min(...gaps) >= scrollRestMilliseconds - 20, `the pages joined ${gaps.join(", ")} ms apart`);
   }, options);
 });
 

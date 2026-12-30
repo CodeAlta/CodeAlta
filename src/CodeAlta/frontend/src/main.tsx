@@ -9520,7 +9520,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           emptyText={session.machineId && session.remoteQueuedPosition != null
             ? t("The first prompt of this session waits for its turn on {machine}: the conversation shows here once it starts.", { machine: session.machineName ?? session.machineId }) : null}
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage}
-          onNavigationReset={resetMessageNotice} newestRequest={newest.requestRef} olderRequest={timeline.olderRequestRef} onNewestResult={newest.onResult}
+          onNavigationReset={resetMessageNotice} newestRequest={newest.requestRef} olderRequest={timeline.olderRequestRef} whenAtRest={timeline.whenAtRest} onNewestResult={newest.onResult}
           read={readTimeline} readPluginEvents={readPluginEvents} readImages={readImages} readTool={readTool} readPrompt={readPrompt} toolOutputs={toolOutputs}
           outgoing={outgoing}
           onAcknowledgeOutgoing={submissions.acknowledgeOutgoing} onBranch={branchDialogHost ? openBranch : undefined}

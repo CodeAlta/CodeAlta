@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sessionPositionKey } from "./sessionTabs";
-import { bottomScrollTop, createTimelineScrollMemory, distanceFromBottom, nearTimelineTop, olderHistoryDistance, preservePrependScrollTop, readerScrolledUp, shouldFollowTimeline } from "./timelineScroll";
+import { bottomScrollTop, createScrollRest, createTimelineScrollMemory, distanceFromBottom, nearTimelineTop, olderHistoryDistance, preservePrependScrollTop, readerScrolledUp, scrollRestMilliseconds, shouldFollowTimeline } from "./timelineScroll";
 
 test("timeline follows initial and near-bottom content but respects reading position", () => {
   assert.equal(bottomScrollTop({ scrollHeight: 1200, clientHeight: 400 }), 800);
@@ -24,6 +24,40 @@ test("the top of what is loaded is near within a screen of it, and within a fixe
   assert.equal(nearTimelineTop({ scrollTop: olderHistoryDistance + 1, clientHeight: 200 }), false);
   // A latest turn shorter than the view has nothing to scroll: it is at its top.
   assert.equal(nearTimelineTop({ scrollTop: 0, clientHeight: 0 }), true);
+});
+
+test("what adds rows above the view waits until the reader's scroll is at rest", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let time = 1000, held = false, runs = 0;
+  const rest = createScrollRest(() => held, () => time);
+  const pass = (milliseconds: number) => { time += milliseconds; t.mock.timers.tick(milliseconds); };
+  const run = () => { runs++; };
+  // Nothing scrolls: at once.
+  rest.whenAtRest(run);
+  assert.equal(runs, 1);
+  // Each scroll starts the wait again.
+  rest.moved();
+  rest.whenAtRest(run);
+  for (let step = 0; step < 5; step++) { pass(scrollRestMilliseconds - 20); rest.moved(); }
+  pass(scrollRestMilliseconds - 1);
+  assert.equal(runs, 1);
+  pass(1);
+  assert.equal(runs, 2);
+  pass(1000);
+  assert.equal(runs, 2, "once");
+  // A scrollbar held still is not at rest.
+  held = true;
+  rest.whenAtRest(run);
+  pass(1000);
+  assert.equal(runs, 2);
+  held = false;
+  pass(scrollRestMilliseconds);
+  assert.equal(runs, 3);
+  // Canceled: never.
+  rest.moved();
+  rest.whenAtRest(run)();
+  pass(1000);
+  assert.equal(runs, 3);
 });
 
 test("a scroll up is the reader's unless the layout moved the view", () => {

@@ -505,7 +505,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Reserve a two-line read-notice slot; longer notices still grow and wrap. */
 .history > .error-text { min-block-size: 2lh; }
 /* A long timeline lays out and paints only the rows near the view where native scroll anchoring prevents jumps;
-   WebKit lacks overflow-anchor and relies on restingRows.tsx for exact-height virtualization. */
+   an engine without overflow-anchor relies on restingRows.tsx for exact-height virtualization. */
 @supports (overflow-anchor: auto) {
   .messages > .timeline-tool-group { content-visibility: auto; contain-intrinsic-size: auto 72px; }
 }
