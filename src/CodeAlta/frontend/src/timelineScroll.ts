@@ -71,6 +71,32 @@ export function readerScrolledUp(previous: ScrollMetrics, current: ScrollMetrics
     && (goingUp || current.scrollHeight === previous.scrollHeight && current.clientHeight === previous.clientHeight);
 }
 
+/** The view is at rest once the reader has not scrolled it for this long, in milliseconds. */
+export const scrollRestMilliseconds = 120;
+
+/**
+ * Says when the view is at rest, for what adds rows above it. WebKitGTK scrolls on a thread of its own: a position the
+ * page sets while a turn of the wheel still moves the view can be replaced by the one that thread had, and the reader
+ * is taken to other messages. `held`: the reader holds the view, even without moving it.
+ */
+export function createScrollRest(held: () => boolean, now: () => number = () => performance.now()) {
+  let movedAt = Number.NEGATIVE_INFINITY;
+  return {
+    /** The view moved, or may be about to: the wait starts again. */
+    moved() { movedAt = now(); },
+    /** Runs `run` once the view is at rest: at once when it is. Returns what cancels it. */
+    whenAtRest(run: () => void): () => void {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const check = () => {
+        const left = held() ? scrollRestMilliseconds : movedAt + scrollRestMilliseconds - now();
+        if (left > 0) timer = setTimeout(check, left); else run();
+      };
+      check();
+      return () => clearTimeout(timer);
+    },
+  };
+}
+
 export type MessageNavigation = "messagePrevious" | "messageNext" | "messageFirst";
 /** `older`: there was no message to go to, and the turns before the loaded ones are being read. */
 export type MessageNavigationResult = Readonly<{ status: "moved" | "boundary" | "unavailable"; label?: string; older?: boolean }>;
@@ -219,6 +245,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
   // growing timeline follows it again.
   const goingDown = useRef(0);
   const lastScroll = useRef<ScrollMetrics | null>(null);
+  const [scrollRest] = useState(() => createScrollRest(() => scrollbarDrag.current !== null));
   const pressedInside = useRef(false);
   const messageAnchor = useRef<{ row: HTMLElement; top: number } | null>(null);
   const resetMessageNavigation = useCallback(() => { messageAnchor.current = null; }, []);
@@ -349,6 +376,8 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
   function scroll(element: HTMLDivElement) {
     if (!element.clientHeight) return;
     const last = lastScroll.current;
+    // Neither a place this hook gave the view nor the end it follows is a move of the reader.
+    if (last?.scrollTop !== element.scrollTop && !selection.following()) scrollRest.moved();
     placed(element);
     const readerUp = !!last && readerScrolledUp(last, element, performance.now() <= goingUp.current);
     if (readerUp) askOlder();
@@ -483,7 +512,11 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     // scroll of a wheel or of a key that is still under way, short of where the reader was going.
     if (Math.abs(top - element.scrollTop) >= 0.5) element.scrollTop = top;
     placed(element);
-    if (!selection.following()) selection.pauseAt(element.scrollTop);
+    if (selection.following()) return;
+    selection.pauseAt(element.scrollTop);
+    // The rows give a wheel that still turns at the top room to scroll, and its scroll is not reported while they are
+    // drawn: the next rows wait for it.
+    scrollRest.moved();
   }
   function jump() {
     pageDirty.current = false;
@@ -598,7 +631,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     return { status: "moved", label: row.querySelector(".message-body")?.textContent?.trim().slice(0, 120) };
   }
   return { elementRef, initialPage: selection.initialPage, following, settled, scroll, wheel, keyDown, pointerDown, pointerMove, pointerEnd,
-    jump, pause, beforeOlderPage, afterOlderPage, olderRequestRef,
+    jump, pause, beforeOlderPage, afterOlderPage, olderRequestRef, whenAtRest: scrollRest.whenAtRest,
     messageReady, navigateMessage, resetMessageNavigation, pauseIfUnfollowed, moved, showRow, position, restorePosition };
 }
 

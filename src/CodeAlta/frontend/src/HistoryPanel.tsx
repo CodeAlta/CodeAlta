@@ -232,12 +232,14 @@ class OlderRows extends Component<{ window: unknown; older: boolean; before: () 
   render() { return null; }
 }
 
+const runNow = (run: () => void) => { run(); return () => { }; };
+
 function revisionOf(cursor: HistoryRequest["cursor"]): string | null {
   return cursor?.version === 2 ? JSON.stringify([cursor.length, cursor.lastWriteUtcTicks]) : null;
 }
 
 export function History({ sessionId, initialPage, observing = true, onNotesChange, onUsageChange, onUnsentPrompt, onSettled, onBeforeOlder, onAfterOlder, onNavigationReset,
-  newestRequest, olderRequest, onNewestResult, live, read, readPluginEvents, readImages, readTool, readPrompt, toolOutputs, canInspect, outgoing = [], onAcknowledgeOutgoing, onBranch,
+  newestRequest, olderRequest, whenAtRest = runNow, onNewestResult, live, read, readPluginEvents, readImages, readTool, readPrompt, toolOutputs, canInspect, outgoing = [], onAcknowledgeOutgoing, onBranch,
   reveal = null, onReveal, running, find = null, findInWork = false, onOlderState, loadAllRequest, emptyText }: {
   initialPage?: TimelinePagePosition;
   sessionId: string; onNotesChange: (markdown: string) => void; onSettled: () => void;
@@ -253,6 +255,8 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
   newestRequest?: RefObject<NewestHistoryRequest | null>;
   /** Filled with what reads the turns before the window when the reader goes up near its top. */
   olderRequest?: RefObject<OlderHistoryRequest | null>;
+  /** Runs what adds older rows once the reader's scroll is at rest, and returns what cancels it; at once without it. */
+  whenAtRest?: (run: () => void) => () => void;
   onNewestResult?: (result: NewestHistoryResult) => void;
   read: typeof workspace.historyTail;
   /** Reads the cards plugins derive from the finished turns of the loaded window, such as turn statistics. */
@@ -343,7 +347,8 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     const abort = new AbortController();
     // The revision a refresh keeps when the journal did not change.
     const keptRevision = window?.revision ?? null;
-    void loadHistory(read, request, abort.signal, value => {
+    let cancelRest: (() => void) | undefined;
+    const publish = (value: HistoryState) => {
       if (value.kind === "ready") {
         const revision = revisionOf(value.page.next ?? value.request.cursor);
         const prior = readingRevision.current;
@@ -370,9 +375,14 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
         if (target.explicitNewest || target.all) setCandidate(update);
         else setWindow(update);
       }
+    };
+    void loadHistory(read, request, abort.signal, value => {
+      // A page of older rows goes above the view: it waits until the reader's scroll is at rest, and the next page with it.
+      if (value.kind === "ready" && target.explicitOlder) cancelRest = whenAtRest(() => publish(value));
+      else publish(value);
     });
-    return () => abort.abort();
-  }, [read, target, observing]);
+    return () => { abort.abort(); cancelRest?.(); };
+  }, [read, target, observing, whenAtRest]);
   useEffect(() => {
     onNotesChange(latestNotes(timeline?.entries ?? []));
   }, [timeline, onNotesChange]);

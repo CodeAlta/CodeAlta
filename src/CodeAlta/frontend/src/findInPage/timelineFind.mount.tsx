@@ -65,7 +65,7 @@ function Pane() {
           onScroll={event => timeline.scroll(event.currentTarget)} onWheel={timeline.wheel} onKeyDown={timeline.keyDown} onPointerDown={timeline.pointerDown}
           onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
           <History {...history} sessionId={sessionId} read={read as never} live={null} onNotesChange={noop} onSettled={onSettled}
-            onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />
+            onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} whenAtRest={timeline.whenAtRest} />
         </div>
       </div>
       <textarea id="session-prompt" aria-label="Prompt" ref={prompt} />
