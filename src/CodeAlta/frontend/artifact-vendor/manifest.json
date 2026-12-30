@@ -1,11 +1,11 @@
 {
   "libraries": {
     "markdown-it@15": {
-      "version": "15.2.0",
+      "version": "15.2.2",
       "license": "MIT",
       "files": {
         "LICENSE": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
-        "markdown-it.min.js": "4e22618f13a4e5ed03233c744cc7f4fbf39fb37904af7afed1828cf4329e3cbc"
+        "markdown-it.min.js": "73b83f8f259b662902312ef03f3d4c3aa2426646e140f86eed764e04239d7c26"
       }
     },
     "dompurify@3": {
@@ -17,11 +17,11 @@
       }
     },
     "katex@0": {
-      "version": "0.19.1",
+      "version": "0.19.5",
       "license": "MIT",
       "files": {
         "LICENSE": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
-        "auto-render.min.js": "e5372d199bcdae8b4de71d0f7ceba72a4ba12774a27c60a6f1f77d03b3228ee4",
+        "auto-render.min.js": "e2e62b16492a6f14bdb0bc25f10575be164176836c6e6b7eeefeffd06e33c276",
         "fonts/KaTeX_AMS-Regular.woff2": "0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308",
         "fonts/KaTeX_Caligraphic-Bold.woff2": "de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c",
         "fonts/KaTeX_Caligraphic-Regular.woff2": "5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b",
@@ -42,8 +42,8 @@
         "fonts/KaTeX_Size3-Regular.woff2": "73d591271b1604960cb10bb90fee021670af7297017e0e98480b332d11f51995",
         "fonts/KaTeX_Size4-Regular.woff2": "a4af7d414440a1c1790825cfb700cf9cf43b0f2c4b04f0ebc523011ad9853ec0",
         "fonts/KaTeX_Typewriter-Regular.woff2": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b",
-        "katex.min.css": "00e0b094171b07f58422075f469b4feac2b2f7bce1aeec943c08da4d697f4dcf",
-        "katex.min.js": "fa140498b8cfc8302cbe5e7cb1bdbc1f952bc38b3fa258ede09e73edbf9a74bc",
+        "katex.min.css": "9e539b1f945ee072e35ecc8492ce53ec0df4ffed1e39d462e97e4153fe789e26",
+        "katex.min.js": "0a286f25c75d7a63975a52e146b022e0df4913952f45b29286bf3755986c2ccd",
         "mhchem.min.js": "aaf20145c0b8ecd450ccf6eb0cebece2f77d8e6a02c30d291f28c1167b57b2df"
       }
     },
@@ -54,7 +54,7 @@
         "LICENSE": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
         "github-dark.min.css": "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
         "github.min.css": "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066",
-        "highlight.min.js": "3fc17b4e58821f7dc65731df1d88a060dfc97141abf417f78c925ad067a8bdeb"
+        "highlight.min.js": "95fa14ed440027eeba0066ba96671de35ed89191ecd2474de62f6242dc677aa3"
       }
     },
     "echarts@6": {
@@ -67,19 +67,19 @@
       }
     },
     "vega@6": {
-      "version": "6.4.3",
+      "version": "6.4.6",
       "license": "BSD-3-Clause",
       "files": {
         "LICENSE": "63727832aaf62004a2b249c933e327f3c90caf49e41a72f4bf436edf632cbda8",
-        "vega.min.js": "6169dcfaa45a2083ab6021de79a8846d91ce76757e79745407f822ac8c61ddfe"
+        "vega.min.js": "9fbbb8d714450d6a7adbc782d21ce111edbb71ded408567508f6d0a815ff06ac"
       }
     },
     "vega-interpreter@2": {
-      "version": "2.3.3",
+      "version": "2.3.6",
       "license": "BSD-3-Clause",
       "files": {
         "LICENSE": "63727832aaf62004a2b249c933e327f3c90caf49e41a72f4bf436edf632cbda8",
-        "vega-interpreter.min.js": "3ca7915ec235b98ac67d758deaf2494b47e9eaa5a26794de6f85125bb5c758f9"
+        "vega-interpreter.min.js": "fc6405eb5f9b4215bd211aeb0a753e383256d0602b46c7419663405835b53df3"
       }
     },
     "vega-lite@6": {
