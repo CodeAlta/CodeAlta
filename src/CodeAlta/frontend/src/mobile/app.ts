@@ -30,6 +30,7 @@ import {
 } from "./selection";
 import { safeColor, sessionMeta, showSpaces } from "./sessionMeta";
 import { createListSearch } from "./listSearch";
+import { createProjectFilter, type FilterSource } from "./projectFilter";
 import { createSessionList } from "./sessionList";
 import { topLevelCount } from "./sessionTree";
 import { createSheet } from "./sheet";
@@ -133,6 +134,8 @@ export function startMobile(window: Window & typeof globalThis) {
     if (signedOut) return;
     signedOut = true;
     listSearch.dismiss();
+    filterSheet.close();
+    filterButton.hidden = true;
     $("search").hidden = true;
     $("work-link").hidden = true;
     workPage.clear();
@@ -213,8 +216,13 @@ export function startMobile(window: Window & typeof globalThis) {
   let findOnOpen: { id: string; text: string; contentId?: string | null } | null = null;
   const listSearch = createListSearch({
     window, home: $("home"),
-    // The projects the list keeps to are this computer's when it shows this computer.
-    search: (query, signal) => api.search(query, isLocalMachine(listMachine()) ? sessions.filter : [], signal),
+    search: (query, signal) => {
+      const projects = projectsFor(localMachineId);
+      if (sessions.scope === allMachines && sessions.filter.length && !projects.length) {
+        return Promise.resolve({ query, sessions: [], archived: [], messages: [], searchOff: false, machine: sessions.machine, error: null });
+      }
+      return api.search(query, projects, signal);
+    },
     card: session => {
       if (!sessions.listed(session.id)) sessions.applySession(session);
       return sessionList.cardOf(sessions.view(session.id)!);
@@ -326,9 +334,10 @@ export function startMobile(window: Window & typeof globalThis) {
     machineSheet.refresh();
     showAbility();
   };
-  // The list shows the machines named: the projects it keeps to are those of that machine (none among all of them: a project is of one machine).
+  // The merged list and each machine keep their own selections.
   function applyScope(scope: string | null, read = true) {
-    sessions.setFilter(scope === allMachines ? [] : keptProjects(scope), scope);
+    sessions.setFilter(keptProjects(scope), scope);
+    filterSheet.close();
     list.replaceChildren();
     sessionList.settle();
     showFilter();
@@ -340,13 +349,11 @@ export function startMobile(window: Window & typeof globalThis) {
     choose: machineId => { store.set(selectionKey, machineId); if (machineId !== sessions.scope) applyScope(machineId); },
   });
 
-  // ---- The project filter: a sheet of the projects, any of them checked, and "All projects"; the choice is kept ----
-  // This computer's choice is kept as it always was; each other machine has its own, since its projects are its own.
+  // ---- The project and label filter ----
   const projectKey = "alta.project";
   const projectKeyOf = (machine: string | null) => isLocalMachine(machine) ? projectKey : `${projectKey}.${machine}`;
   // The projects kept: a list, or the one project an earlier version kept.
   function keptProjects(machine: string | null = sessions.scope): string[] {
-    if (machine === allMachines) return [];
     const raw = store.get(projectKeyOf(machine));
     if (!raw) return [];
     try {
@@ -354,40 +361,39 @@ export function startMobile(window: Window & typeof globalThis) {
       return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && id.length > 0) : [raw];
     } catch { return [raw]; }
   }
-  // The machine whose projects the list keeps to: this computer's, or the one chosen; none while the list shows every machine.
-  const listMachine = (): string | null => sessions.scope === null ? localMachineId : sessions.scope === allMachines ? null : sessions.scope;
+  const listMachine = (): string | null => sessions.scope === allMachines ? null : sessions.scope ?? localMachineId;
+  function projectsFor(machine: string): readonly string[] {
+    if (sessions.scope !== allMachines) return machine === listMachine() ? sessions.filter : [];
+    return sessions.filter.map(splitKey).filter(key => key.machineId === machine).map(key => key.id);
+  }
   const projectLists = new Map<string, ProjectList>();
   async function readProjects(machine: string): Promise<ProjectList> {
     let read = projectLists.get(machine);
     if (!read) {
       const answer = await api.projects(machine);
-      read = { projects: answer.projects ?? [], default: answer.default ?? null, error: answer.error ?? null };
+      read = { projects: answer.projects ?? [], labels: answer.labels ?? [], default: answer.default ?? null, error: answer.error ?? null };
       projectLists.set(machine, read);
     }
     return read;
   }
-  const listProjects = () => { const machine = listMachine(); return machine ? projectLists.get(machine) ?? null : null; };
   const filterButton = $<HTMLButtonElement>("filter");
-  // The projects checked in the open sheet: the list keeps to them once the sheet closes.
-  let checking: string[] | null = null;
-  const filterSheet = createSheet(document, $("sheet"), () => {
-    const chosen = checking;
-    checking = null;
-    if (chosen && (chosen.length !== sessions.filter.length || chosen.some(id => !sessions.filter.includes(id)))) chooseProjects(chosen);
-  });
-  // The filter is of one machine's projects: the list that shows every machine has none.
   type BarPage = "home" | "session" | "new" | "work" | "work-item";
   let barPage: BarPage = "home";
   // The work items are this computer's: their list keeps to the projects of its list of sessions, chosen while that list is shown.
   const localList = () => sessions.scope === null || isLocalMachine(sessions.scope);
   // A computer that serves no work items says so with what it offers: a node, whose page has no commands for them.
   const offersWork = () => abilityOf(sessionKey(localMachineId, "-"), null, machines, Date.now()).offers("work-items");
-  const showFilterButton = () => { filterButton.hidden = barPage === "session" || barPage === "work-item" || sessions.scope === allMachines || barPage === "work" && !localList(); };
+  const showFilterButton = () => {
+    filterButton.hidden = signedOut || barPage === "session" || barPage === "work-item" || barPage === "work" && !localList();
+  };
   function showFilter() {
     const chosen = sessions.filter;
-    const names = chosen.map(id => listProjects()?.projects.find(p => p.id === id)?.name ?? id);
+    const names = chosen.map(key => {
+      const { machineId, id } = sessions.scope === allMachines ? splitKey(key) : { machineId: listMachine()!, id: key };
+      return projectLists.get(machineId)?.projects.find(p => p.id === id)?.name ?? id;
+    });
     filterButton.querySelector<HTMLElement>(".badge")!.hidden = chosen.length === 0;
-    const label = chosen.length ? `Filter by project: ${names.join(", ")}` : "Filter by project";
+    const label = chosen.length ? `Filter by project or label: ${names.join(", ")}` : "Filter by project or label";
     filterButton.setAttribute("aria-label", label);
     filterButton.title = label;
     showFilterButton();
@@ -425,61 +431,41 @@ export function startMobile(window: Window & typeof globalThis) {
     else where.append(make("span", "scope-space", "All spaces"));
   }
   function chooseProjects(chosen: readonly string[]) {
-    store.set(projectKeyOf(listMachine()), JSON.stringify(chosen));
+    store.set(projectKeyOf(sessions.scope), JSON.stringify(chosen));
     sessions.setFilter(chosen);
     list.replaceChildren();
     sessionList.settle();
     showFilter();
-    if (window.location.hash === "#/new" && listProjects()) updateNewProjects(newProject.value);
+    if (window.location.hash === "#/new") updateNewProjects(newProject.value);
     void readList();
     if (workRoute?.page === "list") void workPage.readList();
   }
+  const filterSheet = createProjectFilter(document, spaceMark);
   filterButton.addEventListener("click", async () => {
-    const machine = listMachine();
-    if (!machine) return;
-    let data: ProjectList;
-    try { data = await readProjects(machine); }
-    catch (error) { if (!(error instanceof SignedOutError)) showToast(`Projects not read: ${failureText(error, host)}`); return; }
-    checking = [...sessions.filter];
-    // "All projects", then the projects checked, then the others: those checked are at hand to uncheck.
-    const all = make("button", checking.length === 0 ? "on" : null, "All projects");
-    all.type = "button";
-    all.setAttribute("aria-pressed", String(checking.length === 0));
-    all.addEventListener("click", () => { checking = []; filterSheet.close(); });
-    const ordered = [...data.projects.filter(p => checking!.includes(p.id)), ...data.projects.filter(p => !checking!.includes(p.id))];
-    const rows = ordered.map(project => {
-      const item = make("li"), button = make("button", checking!.includes(project.id) ? "on" : null, project.name);
-      button.type = "button";
-      button.dataset.project = project.id;
-      button.setAttribute("aria-pressed", String(checking!.includes(project.id)));
-      // Its space when the phone sees several, then its folder.
-      const space = showSpaces(sessions.spaces) && "space" in project ? project.space : null;
-      if (project.path || space) {
-        const small = make("small");
-        if (space) small.append(spaceMark(space));
-        if (project.path) {
-          if (small.childNodes.length > 0) small.append(document.createTextNode(" "));
-          small.append(document.createTextNode(project.path));
+    const initial = sessions.filter, machine = listMachine();
+    const sources: FilterSource[] = [];
+    if (filterButton.hasAttribute("aria-busy")) return;
+    filterButton.setAttribute("aria-busy", "true");
+    try {
+      if (machine) sources.push({ data: await readProjects(machine) });
+      else {
+        const available = machines.filter(m => m.this || m.state === "online" && m.can.view);
+        const reads = await Promise.allSettled(available.map(m => readProjects(m.id)));
+        for (const [index, read] of reads.entries()) {
+          if (read.status === "fulfilled") sources.push({ machine: available[index], data: read.value });
         }
-        button.append(small);
+        if ((sources.length < available.length || sources.some(source => source.data.error)) && !signedOut) showToast("Some machines could not list their projects.");
       }
-      // A tap checks the project or unchecks it; the rows stay where they are while the sheet is open.
-      button.addEventListener("click", () => {
-        if (!checking) return;
-        checking = checking.includes(project.id) ? checking.filter(id => id !== project.id) : [...checking, project.id];
-        const on = checking.includes(project.id);
-        button.classList.toggle("on", on);
-        button.setAttribute("aria-pressed", String(on));
-        all.classList.toggle("on", checking.length === 0);
-        all.setAttribute("aria-pressed", String(checking.length === 0));
-      });
-      item.append(button);
-      return item;
+    } catch (error) {
+      if (!(error instanceof SignedOutError)) showToast(`Projects not read: ${failureText(error, host)}`);
+      if (signedOut || !initial.length) return;
+    } finally {
+      filterButton.removeAttribute("aria-busy");
+    }
+    if (initial !== sessions.filter || signedOut || filterButton.hidden) return;
+    filterSheet.open(sources, initial, showSpaces(sessions.spaces), chosen => {
+      if (!signedOut && initial === sessions.filter && (chosen.length !== initial.length || chosen.some(id => !initial.includes(id)))) chooseProjects(chosen);
     });
-    const first = make("li");
-    first.append(all);
-    $("sheet-list").replaceChildren(first, ...rows);
-    filterSheet.open();
   });
 
   // ---- The page of a session: its timeline, folded as the desktop folds it, drawn block by block (timelineView.ts) ----
@@ -1828,8 +1814,9 @@ export function startMobile(window: Window & typeof globalThis) {
       if (!own.length) newNote.textContent = "The project of this work item is not available on the phone.";
       return;
     }
-    const filter = formMachine === listMachine() ? sessions.filter : [];
-    const eligible = projects.projects.filter(p => !filter.length || filter.includes(p.id));
+    const filter = projectsFor(formMachine);
+    const restricted = filter.length > 0 || sessions.scope === allMachines && sessions.filter.length > 0;
+    const eligible = projects.projects.filter(p => !restricted || filter.includes(p.id));
     const available = (id: string | null) => id && (id === chatChoice || eligible.some(p => p.id === id)) ? id : null;
     const selected = available(preferred) ?? available(store.get(lastProjectKeyOf()))
       ?? (filter.length ? eligible[0]?.id : available(projects.default) ?? eligible[0]?.id);
@@ -2323,7 +2310,10 @@ export function startMobile(window: Window & typeof globalThis) {
     for (const button of turning) button.classList.add("spin");
     try {
       if (signedOut) return;
-      if (!$("home").hidden) sessionList.settle();
+      if (!$("home").hidden) {
+        projectLists.clear();
+        sessionList.settle();
+      }
       await Promise.all([readList(), refreshDetail(), detail.id ? readAsks(detail.id) : null, background.refresh(), workPage.refresh(workRoute?.page ?? null)]);
     } finally { for (const button of turning) button.classList.remove("spin"); }
   }

@@ -1774,6 +1774,8 @@ public sealed partial class AltaLiveToolTests
             => [.. ReadJsonLines((await dispatcher.InvokeAsync(["session", "list", "--project", project.Id, .. filter], caller: AltaCallerIdentity.Cli).ConfigureAwait(false)).Stdout)
                 .Where(static line => line.GetProperty("type").GetString() == "alta.session.item").Select(static line => line.GetProperty("sessionId").GetString())];
         CollectionAssert.DoesNotContain(await ListedAsync().ConfigureAwait(false), archived.SessionId);
+        CollectionAssert.Contains(await ListedAsync("--project-ids", $"missing,{project.Id}").ConfigureAwait(false), parent.SessionId);
+        Assert.IsEmpty(await ListedAsync("--project-ids", "missing,another").ConfigureAwait(false));
         CollectionAssert.Contains(await ListedAsync("--archived").ConfigureAwait(false), archived.SessionId);
         CollectionAssert.AreEqual(new[] { archived.SessionId }, await ListedAsync("--state", "archived").ConfigureAwait(false));
 

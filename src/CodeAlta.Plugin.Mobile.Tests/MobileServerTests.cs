@@ -271,7 +271,7 @@ public sealed partial class MobileServerTests
         fixture.Alta.Answer("session list", FakeAlta.Session("known", "p1", "personal", "2026-10-24T10:00:00Z"));
         var listed = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions?offset=0&limit=6&project=p1&project=p2"))!;
         CollectionAssert.AreEqual(new[] { "p1", "p2" }, listed["projects"]!.AsArray().Select(static project => (string?)project).ToArray());
-        Assert.IsTrue(fixture.Alta.CallsOf("session list").Any(static call => call.Contains("p2")), "a list asked for the second project");
+        Assert.IsTrue(fixture.Alta.CallsOf("session list").Any(static call => call.Contains("p1,p2")), "both projects requested together");
 
         using var form = new StringContent("text=hello", Encoding.UTF8, "application/x-www-form-urlencoded");
         Assert.AreEqual(HttpStatusCode.BadRequest, (await fixture.Client.PostAsync("/api/sessions/known/prompt", form)).StatusCode, "A form of another site is no JSON.");

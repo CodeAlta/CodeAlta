@@ -122,7 +122,7 @@ public static class FleetSessionReads
 
     private static readonly ImmutableArray<Spec> All =
     [
-        new("session.list", ["session", "list"], Target.Machine, ListsSessions: true) { Options = Options(("limit", Kind.Number), ("project", Kind.Id), ("space", Kind.Id)) },
+        new("session.list", ["session", "list"], Target.Machine, ListsSessions: true) { Options = Options(("limit", Kind.Number), ("project", Kind.Id), ("project-ids", Kind.Ids), ("space", Kind.Id)) },
         new("session.status", ["session", "status"], Target.Session),
         new("session.events", ["session", "events"], Target.Session) { Options = EventOptions },
         new("session.tail", ["session", "tail"], Target.Session) { Options = EventOptions },
@@ -140,6 +140,7 @@ public static class FleetSessionReads
         new("job.output", ["job", "output"], Target.Job) { Options = Options(("lines", Kind.Number)) },
         new("automation.current", ["automation", "current"], Target.SessionOption),
         new("project.list", ["project", "list"], Target.Machine) { Options = Options(("detailed", Kind.Flag), ("all", Kind.Flag), ("space", Kind.Id)) },
+        new("label.list", ["label", "list"], Target.Machine) { Options = Options(("for", Kind.Id), ("all", Kind.Flag), ("space", Kind.Id)) },
         new("space.list", ["space", "list"], Target.Machine),
         new("model.list", ["model", "list"], Target.Machine) { Options = Options(("detailed", Kind.Flag), ("provider", Kind.Id)) },
         new("model.resolve", ["model", "resolve"], Target.Machine) { Options = Options(("tier", Kind.Tier), ("space", Kind.Id)) },

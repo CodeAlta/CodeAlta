@@ -338,14 +338,14 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await evaluate(`${row("p1")}.click()`);
     assert.deepEqual(await evaluate<string[]>("[...document.querySelectorAll('#sheet-list button[aria-pressed=\"true\"]')].map(b => b.dataset.project)"), ["p1", "p2"],
       "both checked, the rows where they were");
-    assert.equal(await evaluate("document.querySelector('#sheet-list li:first-child button').getAttribute('aria-pressed')"), "false", "All projects is no longer checked");
+    assert.equal(await evaluate("document.getElementById('filter-count').textContent"), "2 selected");
     const listReads = count("GET", "/api/sessions");
     await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await waitUntil(() => count("GET", "/api/sessions") > listReads, "the list read again for the projects");
     assert.match(server.requests.filter(r => r.path === "/api/sessions").at(-1)?.query ?? "", /^\?offset=0&limit=\d+&project=p2&project=p1$/);
     await waitFor(`document.querySelector('.row[data-id="s1"]') && document.querySelector('.row[data-id="s2"]')`, "the sessions of both projects");
-    assert.match(await evaluate<string>("document.getElementById('filter').getAttribute('aria-label')"), /^Filter by project: site, parser$/);
+    assert.match(await evaluate<string>("document.getElementById('filter').getAttribute('aria-label')"), /^Filter by project or label: site, parser$/);
     // Unchecking one keeps to the other; the checked one comes first when the sheet opens again.
     await click("#filter");
     await waitFor(shown("#sheet"), "the project sheet");
@@ -357,8 +357,8 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await waitFor(shown("#sheet"), "the project sheet");
     assert.deepEqual(await evaluate<string[]>("[...document.querySelectorAll('#sheet-list button[data-project]')].map(b => b.dataset.project)"), ["p1", "p2", "audast"],
       "the checked project first");
-    // All projects unchecks them all, and closes the sheet.
-    await evaluate("document.querySelector('#sheet-list li:first-child button').click()");
+    await click("#filter-clear");
+    await click("#filter-done");
     await waitFor(`!(${shown("#sheet")}) && document.querySelector('.row[data-id="s2"]')`, "every project again");
     assert.equal(await evaluate("document.querySelector('#filter .badge').hidden"), true);
 
@@ -409,7 +409,8 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     assert.deepEqual(await evaluate<string[]>("[...document.querySelector('#new-project').options].map(o => o.value)"), ["\u0000chat", "p1"]);
     await click("#filter");
     await waitFor(shown("#sheet"), "the project sheet");
-    await evaluate("document.querySelector('#sheet-list li:first-child button').click()");
+    await click("#filter-clear");
+    await click("#filter-done");
     await waitFor(`!(${shown("#sheet")}) && document.querySelector('#new-project').options.length === 4`, "every project available again");
     await waitFor(`document.getElementById('new-project').value === 'p1'`, "the last selected project again");
 

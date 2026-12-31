@@ -88,6 +88,13 @@ test("an update out of the list is ignored when the filter would not show it or 
   assert.equal(short.applyLive(live("old", "idle", iso(600))), "reload");
 });
 
+test("the all-machines filter keeps a project on one machine distinct from the same id on another", () => {
+  const store = createSessionStore();
+  store.setFilter(["@m2/p1"], "all");
+  assert.equal(store.applyLive(live("local", "running", iso(0))), "none");
+  assert.equal(store.applyLive(live("@m2/remote", "running", iso(0), { machineId: "m2" })), "reload");
+});
+
 test("a new filter forgets which sessions already made the list be read", () => {
   const store = createSessionStore();
   store.applyPage(page([session("a", 5)], true), store.beginRead(), false);

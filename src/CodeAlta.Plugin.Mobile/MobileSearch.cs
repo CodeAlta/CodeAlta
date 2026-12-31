@@ -39,7 +39,7 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
 
     /// <summary>Searches the sessions the phone sees, of the projects it keeps to (none: every project).</summary>
     /// <param name="query">What was typed.</param>
-    /// <param name="projectIds">The projects the phone keeps to (the first <see cref="MobileSessions.MaximumProjects"/>), or null or none for every project.</param>
+    /// <param name="projectIds">The projects the phone keeps to, or null or none for every project.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>
     /// The <c>sessions</c> found by their titles, the <c>archived</c> ones, the <c>messages</c> of the index, whether the
@@ -50,7 +50,7 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
         var text = (query ?? "").Trim();
         if (text.Length > MaximumQuery) text = text[..MaximumQuery];
         var words = Words(text);
-        var projects = (projectIds ?? []).Where(MobileApi.IsId).Distinct(StringComparer.Ordinal).Take(MobileSessions.MaximumProjects).ToArray();
+        var projects = (projectIds ?? []).Where(MobileApi.IsId).Distinct(StringComparer.Ordinal).ToArray();
         if (text.Length < MinimumQuery || words.Length == 0) return Answer(text, [], [], [], false, null);
 
         var assigned = sessions.Spaces.ToArray();

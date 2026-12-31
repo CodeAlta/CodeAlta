@@ -270,8 +270,11 @@ export type LatestEventPage = EventPage & Readonly<{ before: number | null; hasM
 /** A project a session can be started in. */
 export type Project = Readonly<{ id: string; path: string; name: string; /** The space a new session of the project goes to. */ space?: Space | null }>;
 
+/** A label and the visible projects under it, including its sub-labels. */
+export type ProjectLabel = Readonly<{ id: string; name: string; projects: readonly string[]; space?: Space | null }>;
+
 /** `GET /api/projects`. */
-export type ProjectList = Readonly<{ projects: readonly Project[]; default: string | null; error: string | null }>;
+export type ProjectList = Readonly<{ projects: readonly Project[]; labels?: readonly ProjectLabel[]; default: string | null; error: string | null }>;
 
 /** A model a session can be started with. `imageInput` is true only when the model says it reads images. */
 export type ModelOption = Readonly<{ provider: string; id: string; name: string; providerName: string; efforts: readonly string[]; defaultEffort: string | null; imageInput?: boolean | null }>;
@@ -499,3 +502,7 @@ export type WorkItemStartRequest = Readonly<{ tier?: string; provider?: string; 
 
 /** Whether a session works now. */
 export const isBusy = (state: LiveState | null | undefined): boolean => state === "running" || state === "tools" || state === "thinking";
+
+/** A project or session key in the merged list. Ids on this computer keep their original form. */
+export const machineKey = (machine: string | null | undefined, id: string): string =>
+  !machine || machine === "local" ? id : `@${encodeURIComponent(machine)}/${id}`;

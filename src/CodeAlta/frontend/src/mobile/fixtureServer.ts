@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Machine, WaitingRun } from "./contract";
+import { machineKey, type Machine, type ProjectLabel, type WaitingRun } from "./contract";
 import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, SearchMessage, Session, SessionChoices, Space, TierOptions, TimelineEvent, ToolCallDetail, UnqueueResult, WorkItem } from "./contract";
 
 /** The policy the plugin's server sets on the page (the contract of the phone page). */
@@ -29,6 +29,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     choices: new Map<string, SessionChoices>(),
     options: null as Options | null,
     projectTiers: new Map<string, TierOptions>(),
+    labels: [] as ProjectLabel[],
     projects: [{ id: "p1", path: "C:/code/parser", name: "parser", space: fixtureSpaces[0] }, { id: "p2", path: "C:/code/site", name: "site", space: fixtureSpaces[1] }],
     /** The spaces the phone sees (empty: every space). */
     spaces: [...fixtureSpaces] as Space[],
@@ -238,7 +239,9 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       const listed = url.searchParams.get("machine");
       const offset = Number(url.searchParams.get("offset") ?? 0), limit = Math.min(50, Number(url.searchParams.get("limit") ?? 6));
       const projects = url.searchParams.getAll("project");
-      const all = state.sessions.filter(s => (listed === "all" || (s.machineId ?? "local") === (listed ?? "local")) && (projects.length === 0 || projects.includes(s.projectId ?? ""))).sort((a, b) => Date.parse(b.lastActivity!) - Date.parse(a.lastActivity!));
+      const all = state.sessions.filter(s => (listed === "all" || (s.machineId ?? "local") === (listed ?? "local"))
+        && (projects.length === 0 || projects.includes(machineKey(listed === "all" ? s.machineId : null, s.projectId ?? ""))))
+        .sort((a, b) => Date.parse(b.lastActivity!) - Date.parse(a.lastActivity!));
       // As the plugin: the parents of the sub-agents of the page that no page gave yet come with it, and a sub-agent names its parent.
       const named = (s: Session): Session => {
         const parent = s.parentId ? sessionOf(keyOf(s.parentMachineId ?? s.machineId, s.parentId)) : null;
@@ -273,7 +276,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       response.writeHead(200, { "Content-Type": found.type, "Cache-Control": "private, max-age=86400, immutable", "Content-Security-Policy": "default-src 'none'; sandbox" });
       return response.end(found.body);
     }
-    if (path === "/api/projects") return send(response, 200, machine !== "local" && state.machineProjects.has(machine) ? state.machineProjects.get(machine) : { projects: state.projects, default: "p1", error: null });
+    if (path === "/api/projects") return send(response, 200, machine !== "local" && state.machineProjects.has(machine) ? state.machineProjects.get(machine) : { projects: state.projects, labels: state.labels, default: "p1", error: null });
     if (path === "/api/automations/waiting") return send(response, 200, { runs: state.waiting, error: null });
     if (path === "/api/automations/takeover") {
       const result = state.takeOverResult ?? { ok: true, error: null };

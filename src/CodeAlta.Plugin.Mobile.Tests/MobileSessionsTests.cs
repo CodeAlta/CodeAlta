@@ -162,13 +162,35 @@ public sealed class MobileSessionsTests
     }
 
     [TestMethod]
+    public async Task Projects_GroupVisibleProjectsByLabelAndAncestorInTheAssignedSpaces()
+    {
+        var first = FakeAlta.Project("p1", "Alpha", "/alpha", "personal");
+        first["labels"] = new JsonArray("parent", "private");
+        var second = FakeAlta.Project("p2", "Beta", "/beta", "personal");
+        second["declaredLabels"] = new JsonArray("child");
+        var alta = new FakeAlta().Answer("project list", first, second)
+            .Answer("label list --for projects --space personal",
+                new JsonObject { ["type"] = "alta.label.item", ["id"] = "parent", ["path"] = "Infra", ["space"] = "personal" },
+                new JsonObject { ["type"] = "alta.label.item", ["id"] = "child", ["parent"] = "parent", ["path"] = "Infra › CI" },
+                new JsonObject { ["type"] = "alta.label.item", ["id"] = "empty", ["path"] = "Empty" });
+        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()));
+
+        var labels = (await api.ProjectsAsync(default))["labels"]!.AsArray();
+        Assert.AreEqual(2, labels.Count);
+        Assert.AreEqual("personal", (string?)labels[0]!["space"]!["id"]);
+        Assert.AreEqual("Infra › CI", (string?)labels[1]!["name"]);
+        Assert.AreEqual("[\"p1\",\"p2\"]", labels[0]!["projects"]!.ToJsonString());
+        Assert.AreEqual("[\"p2\"]", labels[1]!["projects"]!.ToJsonString());
+    }
+
+    [TestMethod]
     public async Task List_KeepsToSeveralProjects_InEachSpace_LatestFirst()
     {
         var alta = new FakeAlta().Answer("session list", (args, _) => (args[5], args[^1]) switch
         {
-            ("p1", "personal") => FakeAlta.Transcript(0, FakeAlta.Session("a", "p1", "personal", "2026-10-24T08:00:00Z")),
-            ("p2", "personal") => FakeAlta.Transcript(0, FakeAlta.Session("b", "p2", "personal", "2026-10-24T10:00:00Z")),
-            ("p2", "family") => FakeAlta.Transcript(0, FakeAlta.Session("c", "p2", "family", "2026-10-24T09:00:00Z")),
+            ("p1,p2", "personal") => FakeAlta.Transcript(0, FakeAlta.Session("a", "p1", "personal", "2026-10-24T08:00:00Z"),
+                FakeAlta.Session("b", "p2", "personal", "2026-10-24T10:00:00Z")),
+            ("p1,p2", "family") => FakeAlta.Transcript(0, FakeAlta.Session("c", "p2", "family", "2026-10-24T09:00:00Z")),
             _ => FakeAlta.Transcript(0),
         });
         var sessions = new MobileSessions(alta, new FakeSpaces("personal", "family"), new MobileLive());
@@ -177,8 +199,21 @@ public sealed class MobileSessionsTests
         var page = await sessions.ListAsync(0, 6, ["p1", "p2", "p1", "--help"], default);
 
         CollectionAssert.AreEqual(new[] { "b", "c", "a" }, Ids(page), "The sessions of both projects, the latest activity first.");
-        Assert.AreEqual(4, alta.CallsOf("session list").Length, "One list per space and project.");
+        Assert.AreEqual(2, alta.CallsOf("session list").Length, "One batch per space.");
         CollectionAssert.AreEqual(new[] { "p1", "p2" }, page["projects"]!.AsArray().Select(static project => (string?)project).ToArray());
+    }
+
+    [TestMethod]
+    public async Task List_SelectAllIncludesProjectsBeyondTheFirstSixteen()
+    {
+        var projects = Enumerable.Range(1, 25).Select(i => $"p{i}").ToArray();
+        var alta = new FakeAlta().Answer("session list", (args, _) => args[5].Split(',').Contains("p25")
+            ? FakeAlta.Transcript(0, FakeAlta.Session("last", "p25", "personal", "2026-10-24T10:00:00Z"))
+            : FakeAlta.Transcript(0));
+        var sessions = new MobileSessions(alta, new FakeSpaces(), new MobileLive());
+        var page = await sessions.ListAsync(0, 6, projects, default);
+        CollectionAssert.AreEqual(new[] { "last" }, Ids(page));
+        Assert.AreEqual(3, alta.CallsOf("session list").Length);
     }
 
     [TestMethod]
