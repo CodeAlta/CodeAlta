@@ -80,7 +80,55 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
             list.Add(new JsonObject { ["id"] = project.Id, ["name"] = project.Name, ["path"] = project.Path, ["space"] = await sessions.SpaceAsync(project.Space, cancellationToken).ConfigureAwait(false) });
         }
         var known = latestProject is not null && projects.Any(project => string.Equals(project.Id, latestProject, StringComparison.OrdinalIgnoreCase));
-        return new JsonObject { ["projects"] = list, ["default"] = known ? latestProject : projects.FirstOrDefault()?.Id, ["error"] = error };
+        return new JsonObject
+        {
+            ["projects"] = list, ["labels"] = await ProjectLabelsAsync(projects, cancellationToken).ConfigureAwait(false),
+            ["default"] = known ? latestProject : projects.FirstOrDefault()?.Id, ["error"] = error,
+        };
+    }
+
+    // A project may also carry labels of spaces the phone cannot see. Only expand labels returned for its assigned spaces.
+    private async Task<JsonArray> ProjectLabelsAsync(IReadOnlyList<MobileProject> projects, CancellationToken cancellationToken)
+    {
+        if (!projects.Any(static project => project.Labels.Length > 0)) return [];
+        var labels = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        var assigned = sessions.Spaces;
+        foreach (var space in assigned.Count == 0 ? [null] : assigned.Cast<string?>())
+        {
+            List<string> args = ["label", "list", "--for", "projects"];
+            if (space is null) args.Add("--all");
+            else args.AddRange(["--space", space]);
+            var read = await MobileAlta.RunAsync(alta, args, null, cancellationToken).ConfigureAwait(false);
+            foreach (var label in read.OfType("alta.label.item"))
+                if (MobileAlta.Text(label, "id") is { } id) labels.TryAdd(id, label);
+        }
+
+        // A parent includes the projects of all its descendants, once even if several labels lead to it.
+        var members = new Dictionary<string, JsonArray>(StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var direct in project.Labels)
+            {
+                for (string? id = direct; id is not null && labels.TryGetValue(id, out var label) && seen.Add(id); id = MobileAlta.Text(label, "parent"))
+                {
+                    if (!members.TryGetValue(id, out var group)) members[id] = group = [];
+                    group.Add(project.Id);
+                }
+            }
+        }
+
+        var result = new JsonArray();
+        foreach (var (id, label) in labels)
+        {
+            if (!members.TryGetValue(id, out var group)) continue;
+            result.Add(new JsonObject
+            {
+                ["id"] = id, ["name"] = MobileAlta.Text(label, "path") ?? MobileAlta.Text(label, "name") ?? id, ["projects"] = group,
+                ["space"] = MobileAlta.Text(label, "space") is { } space ? await sessions.SpaceAsync(space, cancellationToken).ConfigureAwait(false) : null,
+            });
+        }
+        return result;
     }
 
     /// <summary>
@@ -524,7 +572,9 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
                 // A project in every space has no list of spaces: its sessions go to the default space.
                 var spacesOfProject = (item["spaces"] as JsonArray)?.Select(static value => (string?)value).OfType<string>().ToArray() ?? [];
                 var target = space ?? spacesOfProject.FirstOrDefault() ?? "default";
-                projects[id] = new MobileProject(id, MobileAlta.Text(item, "displayName") ?? MobileAlta.Text(item, "name") ?? id, MobileAlta.Text(item, "projectPath"), target);
+                var labels = (item["labels"] as JsonArray ?? []).Concat(item["declaredLabels"] as JsonArray ?? [])
+                    .Select(static value => (string?)value).OfType<string>().ToArray();
+                projects[id] = new MobileProject(id, MobileAlta.Text(item, "displayName") ?? MobileAlta.Text(item, "name") ?? id, MobileAlta.Text(item, "projectPath"), target, labels);
             }
         }
 
@@ -746,5 +796,5 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
 
     private static JsonObject Error(string message) => new() { ["error"] = message };
 
-    private sealed record MobileProject(string Id, string Name, string? Path, string Space);
+    private sealed record MobileProject(string Id, string Name, string? Path, string Space, string[] Labels);
 }

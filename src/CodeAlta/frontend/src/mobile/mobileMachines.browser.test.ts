@@ -56,7 +56,8 @@ test("the phone lists the sessions of every machine, with the machine on the car
       remoteSession("m2", "c1", "Review the deploy", "p1", 2, {}, { parentId: "root", parentMachineId: "device-local" }),
       remoteSession("m3", "o1", "Nightly build", "p1", 120),
     ];
-    server.state.machineProjects.set("m2", { projects: [{ id: "api", path: "/srv/api", name: "api" }, { id: "p1", path: "/srv/site", name: "site" }], default: "api", error: null });
+    server.state.machineProjects.set("m2", { projects: [{ id: "api", path: "/srv/api", name: "api" }, { id: "p1", path: "/srv/site", name: "site" }],
+      labels: [{ id: "web", name: "Web", projects: ["p1"] }], default: "api", error: null });
   }, shots);
   const { server, evaluate, waitFor, click, texts, rows, shot } = phone;
   const { gets, set, visible } = helpers(phone);
@@ -74,8 +75,21 @@ test("the phone lists the sessions of every machine, with the machine on the car
     assert.equal(await evaluate("document.querySelectorAll('.row[data-id=\"root\"] .meta-machine, .row[data-id=\"same\"] .meta-machine').length"), 0);
     assert.equal(await evaluate("document.querySelector('.row[data-id=\"@m2/same\"] a.card-link').getAttribute('href')"), "#/machine/m2/session/same");
     assert.equal(await evaluate("document.querySelector('.row[data-id=\"same\"] a.card-link').getAttribute('href')"), "#/session/same", "old links stay as they were");
-    // A project is of one machine: there is no filter on the list of all of them.
-    assert.equal(await evaluate(visible("#filter")), false);
+    assert.equal(await evaluate(visible("#filter")), true);
+    await click("#filter");
+    await waitFor(visible('#sheet-list [data-project="@m2/p1"]'), "projects on all machines");
+    await click('#label-list [data-label="@m2/web"]');
+    assert.equal(await evaluate(`document.querySelector('#sheet-list [data-project="@m2/p1"]').getAttribute("aria-pressed")`), "true");
+    assert.equal(await evaluate(`document.querySelector('#sheet-list [data-project="p1"]').getAttribute("aria-pressed")`), "false");
+    await click("#filter-done");
+    await waitFor('document.querySelectorAll("#sessions .row").length === 3', "only the selected machine's project");
+    assert.deepEqual((await rows()).sort(), ["@m2/c1", "@m2/r1", "@m2/same"]);
+    assert.equal(await evaluate("localStorage.getItem('alta.project.all')"), '["@m2/p1"]');
+    await click("#filter");
+    await waitFor(visible("#filter-clear"), "clear merged filter");
+    await click("#filter-clear");
+    await click("#filter-done");
+    await waitFor('document.querySelectorAll("#sessions .row").length === 5', "all machines again");
     assert.ok(await evaluate<boolean>("document.documentElement.scrollWidth <= innerWidth"));
     await shot("machines-all.png");
     // The chips of the machines fit a narrow screen (390 px) in both themes, and at the largest text.

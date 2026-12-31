@@ -1,4 +1,4 @@
-import { isBusy, type Live, type MachineCan, type MachineState, type Session, type SessionModel, type SessionPage, type Space } from "./contract";
+import { isBusy, machineKey, type Live, type MachineCan, type MachineState, type Session, type SessionModel, type SessionPage, type Space } from "./contract";
 
 /** A session as its card and its page show it: what the server said of it, with its latest live state. */
 export type SessionView = Readonly<{
@@ -131,7 +131,7 @@ export function createSessionStore() {
       if (listed.includes(update.id)) return "listed";
       if (requested.has(update.id)) return "none";
       if (scope !== null && scope !== "all" && (update.machineId || "local") !== scope) return "none";
-      if (filter.length > 0 && !filter.includes(merged.projectId ?? "")) return "none";
+      if (filter.length > 0 && (!merged.projectId || !filter.includes(scope === "all" ? machineKey(update.machineId, merged.projectId) : merged.projectId))) return "none";
       if (!couldShow(merged)) return "none";
       requested.add(update.id);
       return "reload";

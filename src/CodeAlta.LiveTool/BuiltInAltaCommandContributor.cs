@@ -1000,6 +1000,11 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var labels = new List<string>();
         var command = Leaf("list", "List recoverable/live sessions as JSONL.");
+        var projectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        command.Add("project-ids=", "Filter by exact project ids separated by commas.", value =>
+        {
+            if (value is not null) projectIds.UnionWith(value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        });
         command.Add("id=", "Filter by exact session id; repeat for several. Missing ids are not listed.", value =>
         {
             if (!string.IsNullOrWhiteSpace(value)) ids.Add(value);
@@ -1016,7 +1021,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("metrics", "Include compact session metrics for emitted rows. This reads stored session history.", value => includeMetrics = value is not null);
         command.Add("archived", "Include the archived sessions, which are left out otherwise.", value => includeArchived = value is not null);
         command.Add("label=", "List the sessions that have this label for sessions, or one under it: id, name, path, or start of id; several separated by commas.", value => AddLabelReferences(labels, value));
-        command.Add(async (_, _) => await HandleSessionListAsync(context, project, spaces, state, provider, limit, includeMetrics, includeArchived, labels, ids).ConfigureAwait(false));
+        command.Add(async (_, _) => await HandleSessionListAsync(context, project, projectIds, spaces, state, provider, limit, includeMetrics, includeArchived, labels, ids).ConfigureAwait(false));
         AddHelpText(command,
             "Examples: `alta session list --project CodeAlta --state all --limit 20`; add `--metrics` for compact duration/usage fields.",
             "Archived sessions are left out unless `--archived` (or `--state all`) is given; `--state archived` lists only them.",
@@ -2573,6 +2578,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static async ValueTask<int> HandleSessionListAsync(
         AltaCommandContext context,
         string? projectFilter,
+        IReadOnlySet<string> projectIds,
         IReadOnlyList<string> spaceFilters,
         string? stateFilter,
         string? providerFilter,
@@ -2646,6 +2652,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         IReadOnlyList<AltaSessionInfo> candidates = infos
             .Where(info => ids is not { Count: > 0 } || ids.Contains(info.Session.SessionId))
             .Where(info => project is null || string.Equals(info.Session.ProjectRef, project.Id, StringComparison.OrdinalIgnoreCase))
+            .Where(info => projectIds.Count == 0 || info.Session.ProjectRef is { } id && projectIds.Contains(id))
             .Where(inSpace)
             .Where(info => string.IsNullOrWhiteSpace(providerFilter) || string.Equals(info.Session.ProviderId, providerFilter, StringComparison.OrdinalIgnoreCase))
             .Where(info => includeArchived || !string.Equals(info.State, "archived", StringComparison.OrdinalIgnoreCase))

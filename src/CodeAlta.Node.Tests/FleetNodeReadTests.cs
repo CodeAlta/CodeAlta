@@ -392,6 +392,11 @@ public sealed class FleetNodeReadTests
 
         Assert.IsTrue(FleetSessionReads.TryParse(["job", "list", "--session", "s1"], out var jobs));
         Assert.AreEqual(("job.list", "s1"), (jobs!.Read, jobs.SessionId));
+        foreach (var command in new[] { new[] { "label", "list", "--for", "projects", "--space", "personal" }, ["session", "list", "--project-ids", "p1,p2"] })
+        {
+            Assert.IsTrue(FleetSessionReads.TryParse(command, out var filter));
+            CollectionAssert.AreEqual(command, FleetSessionReads.Build(filter!, out _));
+        }
         Assert.IsTrue(FleetSessionReads.TryParse(["job", "output", "j1", "--lines", "200"], out var output));
         Assert.IsNull(output!.SessionId, "the caller names the session the job is of");
         Assert.IsTrue(FleetSessionReads.TryParse(["session", "tail", "s1", "--last", "20", "--no-tool-output", "--tool-images", "--include", "user,assistant", "--fields", "kind,content", "--before", "9"], out _));

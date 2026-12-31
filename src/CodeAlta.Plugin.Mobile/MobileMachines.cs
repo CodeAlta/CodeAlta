@@ -117,7 +117,12 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         var wanted = Math.Min(MaxWindow, offset + limit + 1);
         foreach (var page in pages)
         {
-            var read = await ReadListAsync(page, 0, wanted, projects, cancellationToken).ConfigureAwait(false);
+            // The merged list uses the same @machine/id keys as the phone's session links. Local ids stay plain.
+            var prefix = page.Machine.Id == Local ? "" : $"@{Uri.EscapeDataString(page.Machine.Id)}/";
+            var selected = projects?.Where(key => prefix.Length == 0 ? !key.StartsWith('@') : key.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(key => key[prefix.Length..]).Where(MobileApi.IsId).ToArray();
+            if (projects is { Count: > 0 } && selected is not { Length: > 0 }) continue;
+            var read = await ReadListAsync(page, 0, wanted, selected, cancellationToken).ConfigureAwait(false);
             sessions.AddRange((read["sessions"] as JsonArray ?? []).OfType<JsonObject>().Select(static item => (JsonObject)item.DeepClone()));
             parents.AddRange((read["parents"] as JsonArray ?? []).OfType<JsonObject>().Select(static item => (JsonObject)item.DeepClone()));
             more |= MobileAlta.Flag(read, "hasMore");
@@ -148,6 +153,11 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         {
             if (page.Machine.State == "unauthorized") _lastLists.TryRemove(id, out _);
             var result = _lastLists.TryGetValue(id, out var held) ? (JsonObject)held.DeepClone() : new JsonObject { ["sessions"] = new JsonArray(), ["parents"] = new JsonArray() };
+            if (projects is { Count: > 0 })
+                foreach (var name in new[] { "sessions", "parents" })
+                    if (result[name] is JsonArray items)
+                        for (var index = items.Count - 1; index >= 0; index--)
+                            if (!projects.Contains(MobileAlta.Text(items[index] as JsonObject, "projectId") ?? "")) items.RemoveAt(index);
             result["next"] = offset + (result["sessions"] as JsonArray)?.Count;
             result["hasMore"] = false;
             result["error"] = page.Machine.State == "unauthorized" ? "This computer is no longer allowed on that machine." : "This machine is offline. Its last known sessions are read-only.";

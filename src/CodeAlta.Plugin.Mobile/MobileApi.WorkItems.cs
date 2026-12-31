@@ -20,7 +20,7 @@ internal sealed partial class MobileApi
     /// The tasks and the plans that are not closed, of the projects the phone keeps to (none: every project it sees). Each says
     /// what tells it apart: its kind, its status, its project, its tags, and the session that carries it out.
     /// </summary>
-    /// <param name="projectIds">The projects the phone keeps to (the first <see cref="MobileSessions.MaximumProjects"/>), or null or none for every project.</param>
+    /// <param name="projectIds">The projects the phone keeps to, or null or none for every project.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     internal Task<JsonObject> WorkItemsAsync(IReadOnlyList<string>? projectIds, CancellationToken cancellationToken)
         => WorkItemsAsync(projectIds, closed: false, cancellationToken);
@@ -29,13 +29,13 @@ internal sealed partial class MobileApi
     /// The open or closed tasks and plans of the projects the phone keeps to (none: every project it sees), with the count of
     /// every stage so the phone can switch between them without closed items crowding out the open list.
     /// </summary>
-    /// <param name="projectIds">The projects the phone keeps to (the first <see cref="MobileSessions.MaximumProjects"/>), or null or none for every project.</param>
+    /// <param name="projectIds">The projects the phone keeps to, or null or none for every project.</param>
     /// <param name="closed">True to return the closed items (done plans, and kept done or dismissed tasks); false for the open ones.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     internal async Task<JsonObject> WorkItemsAsync(IReadOnlyList<string>? projectIds, bool closed, CancellationToken cancellationToken)
     {
         var (projects, error) = await ReadProjectsAsync(cancellationToken).ConfigureAwait(false);
-        var kept = (projectIds ?? []).Where(IsId).Distinct(StringComparer.OrdinalIgnoreCase).Take(MobileSessions.MaximumProjects).ToArray();
+        var kept = (projectIds ?? []).Where(IsId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var listed = projects.Where(project => kept.Length == 0 || kept.Contains(project.Id, StringComparer.OrdinalIgnoreCase)).ToArray();
         var read = new List<(MobileProject Project, string Kind, JsonObject Record)>();
         var plansFolders = new JsonObject();

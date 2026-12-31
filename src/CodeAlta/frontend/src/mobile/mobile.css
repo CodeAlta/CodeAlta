@@ -353,9 +353,20 @@ svg.pele {
 .sheet-panel button { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; min-height: 48px; padding: .5rem .75rem; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
 .sheet-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sheet-panel button.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600; }
-/* The projects of the filter: several can be checked, each with its mark. */
-#sheet-list button[aria-pressed] { position: relative; padding-right: 2.25rem; }
-#sheet-list button[aria-pressed="true"]::after { content: "✓"; position: absolute; top: 50%; right: .75rem; transform: translateY(-50%); font-weight: 700; }
+/* Keep the search and actions in reach while the two lists scroll together. */
+#sheet .sheet-panel { display: flex; flex-direction: column; height: 80dvh; max-height: 100%; }
+#sheet .sheet-head, #filter-search { flex: none; }
+#sheet .filter-actions { flex-wrap: wrap; gap: 0; border-bottom: 1px solid var(--line); }
+#sheet .filter-actions button { margin: 0; padding: 0 .5rem; font-size: .875rem; }
+#sheet .filter-actions button:disabled { color: var(--muted); opacity: .6; }
+#filter-count { margin-left: .25rem; }
+#filter-results { overflow: auto; overscroll-behavior: contain; }
+#filter-results .scope-space { white-space: normal; }
+#filter-results h3 { margin: .75rem .25rem .25rem; }
+#filter-results button { position: relative; justify-content: center; padding-right: 2.75rem; overflow-wrap: anywhere; }
+#filter-results button::after { content: ""; position: absolute; right: .75rem; width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--muted); text-align: center; font: 700 16px/20px var(--font); }
+#filter-results button.on::after { content: "✓"; background: var(--accent); border-color: var(--accent); color: white; }
+#filter-results button[aria-pressed="mixed"]::after { content: "−"; border-color: var(--accent); color: var(--accent); }
 .sheet-panel small { max-width: 100%; color: var(--muted); font-size: .75rem; font-weight: normal; overflow-wrap: anywhere; }
 
 /* Buttons and fields of the composers. */
@@ -609,7 +620,7 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .sheet-panel .tier.on .tier-name { color: var(--accent); }
 .sheet-panel .tier:disabled { opacity: .55; cursor: default; }
 .sheet-panel .tier.failed .tier-model { color: var(--red); white-space: normal; }
-#model-search { min-height: 44px; padding: 0 .75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: max(16px, 1rem); }
+#model-search, #filter-search { min-width: 0; min-height: 44px; padding: 0 .75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: max(16px, 1rem); }
 #model-list { max-height: 50vh; overflow: auto; }
 .model-sep { margin: .5rem .25rem .25rem; padding-top: .5rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .6875rem; letter-spacing: .06em; text-transform: uppercase; }
 

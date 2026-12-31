@@ -29,7 +29,7 @@
       <button id="search" class="icon-btn" type="button" aria-label="Search sessions" title="Search sessions">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
       </button>
-      <button id="filter" class="icon-btn" type="button" aria-label="Filter by project" title="Filter by project" aria-haspopup="dialog">
+      <button id="filter" class="icon-btn" type="button" aria-label="Filter by project or label" title="Filter by project or label" aria-haspopup="dialog" aria-controls="sheet">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg><span class="badge" hidden></span>
       </button>
       <button id="refresh" class="icon-btn" type="button" aria-label="Refresh" title="Refresh">
@@ -154,8 +154,23 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <div id="sheet" class="sheet" hidden>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-      <h2 id="sheet-title">Projects</h2>
-      <ul id="sheet-list"></ul>
+      <div class="sheet-head">
+        <h2 id="sheet-title">Projects and labels</h2>
+        <button id="filter-done" class="sheet-done" type="button">Done</button>
+      </div>
+      <input id="filter-search" type="search" placeholder="Search" aria-label="Search projects and labels" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="sheet-head filter-actions">
+        <small id="filter-count" role="status"></small>
+        <button id="filter-all" class="sheet-done" type="button">Select all</button>
+        <button id="filter-clear" class="sheet-done" type="button">Clear</button>
+      </div>
+      <div id="filter-results">
+        <p id="filter-note" class="muted"></p>
+        <h3 class="sheet-label" id="filter-labels">Labels</h3>
+        <ul id="label-list" aria-labelledby="filter-labels"></ul>
+        <h3 class="sheet-label" id="filter-projects">Projects</h3>
+        <ul id="sheet-list" aria-labelledby="filter-projects"></ul>
+      </div>
     </div>
   </div>
   <div id="model-sheet" class="sheet" hidden>

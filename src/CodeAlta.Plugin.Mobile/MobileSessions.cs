@@ -46,13 +46,10 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     /// <summary>The ids of the spaces of the plugin; empty when it is in every space.</summary>
     internal IReadOnlyList<string> Spaces => spaces.GetAssignedSpaces();
 
-    /// <summary>How many projects the phone keeps to at most: each is a list asked of alta.</summary>
-    internal const int MaximumProjects = 16;
-
     /// <summary>A page of the sessions, the latest activity first.</summary>
     /// <param name="offset">The sessions to skip.</param>
     /// <param name="limit">The sessions of the page.</param>
-    /// <param name="projectIds">The projects the phone keeps to (the first <see cref="MaximumProjects"/>), or null or none for every project.</param>
+    /// <param name="projectIds">The projects the phone keeps to, or null or none for every project.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="maximumPageSize">The bounded internal window for a merged machine list; public pages remain small.</param>
     internal async Task<JsonObject> ListAsync(int offset, int limit, IReadOnlyList<string>? projectIds, CancellationToken cancellationToken, int maximumPageSize = MaximumPageSize)
@@ -60,18 +57,20 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         offset = Math.Max(0, offset);
         limit = Math.Clamp(limit, 1, maximumPageSize);
         var assigned = Spaces;
-        var projects = (projectIds ?? []).Where(MobileApi.IsId).Distinct(StringComparer.Ordinal).Take(MaximumProjects).ToArray();
+        var projects = (projectIds ?? []).Where(MobileApi.IsId).Distinct(StringComparer.Ordinal).ToArray();
         var sessions = new List<JsonObject>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string? error = null;
-        // alta lists the latest activity first: each space and each project gives at most the sessions up to the end of
-        // the page, and one more that says whether there are more.
+        // Each batch supplies enough sessions for the whole page before merging. Fit a dozen GUIDs in the
+        // fleet's 512-character option. Keep the single-project command for older machines with small filters.
         var wanted = (offset + limit + 1).ToString(CultureInfo.InvariantCulture);
+        var batchSize = strictSpaces && projects.Length <= 16 ? 1 : 12;
         foreach (var space in assigned.Count == 0 ? [null] : assigned.Cast<string?>())
-        foreach (var project in projects.Length == 0 ? [null] : projects.Cast<string?>())
+        foreach (var batch in projects.Length == 0 ? [Array.Empty<string>()] : projects.Chunk(batchSize))
         {
             List<string> args = ["session", "list", "--limit", wanted];
-            if (project is not null) args.AddRange(["--project", project]);
+            if (batch.Length == 1) args.AddRange(["--project", batch[0]]);
+            else if (batch.Length > 1) args.AddRange(["--project-ids", string.Join(',', batch)]);
             if (space is not null) args.AddRange(["--space", space]);
             var result = await MobileAlta.RunLongAsync(alta, args, 3 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
             error ??= result.Error;

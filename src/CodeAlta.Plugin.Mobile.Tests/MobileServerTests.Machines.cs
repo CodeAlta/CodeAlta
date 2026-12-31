@@ -31,6 +31,10 @@ public sealed partial class MobileServerTests
         Assert.AreEqual("local", (string?)all[1]!["machineId"]);
         Assert.AreEqual("same", (string?)all[0]!["id"]);
         Assert.AreEqual("same", (string?)all[1]!["id"], "Identical ids do not collapse the list.");
+        var filtered = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions?machine=all&project=%40remote%2Fp1"))!["sessions"]!.AsArray();
+        Assert.AreEqual(1, filtered.Count);
+        Assert.AreEqual("remote", (string?)filtered[0]!["machineId"]);
+        Assert.IsTrue(machines.Alta.CallsOf("session list").Last().Contains("p1"));
         var remote = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/machines/remote/sessions/same"))!;
         Assert.AreEqual("remote", (string?)remote["machineId"]);
         Assert.AreEqual("Node", (string?)remote["machine"]);
@@ -111,6 +115,8 @@ public sealed partial class MobileServerTests
         var offline = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions?machine=remote"))!;
         Assert.AreEqual(1, offline["sessions"]!.AsArray().Count, "Only the last bounded list is retained.");
         Assert.IsFalse((bool)offline["sessions"]![0]!["can"]!["drive"]!);
+        var other = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions?machine=remote&project=another"))!;
+        Assert.AreEqual(0, other["sessions"]!.AsArray().Count, "Changing projects also filters the offline cards.");
         Assert.AreEqual(HttpStatusCode.ServiceUnavailable, (await fixture.PostAsync("/api/machines/remote/sessions/same/abort", new())).StatusCode);
         spaces.Assigned = ["other"];
         var narrowed = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions?machine=remote"))!;

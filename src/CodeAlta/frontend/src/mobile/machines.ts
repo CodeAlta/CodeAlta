@@ -1,4 +1,4 @@
-import type { Live, Machine, MachineCan, MachineState, Session } from "./contract";
+import { machineKey, type Live, type Machine, type MachineCan, type MachineState, type Session } from "./contract";
 import { ago } from "./sessionStore";
 
 // The machines of the phone page, without the DOM: how a session is named by its machine and its id together (so that two
@@ -25,9 +25,7 @@ export const isLocalMachine = (machineId: string | null | undefined): boolean =>
  * folds keep working), and `@<machine>/<id>` for one of another machine, the machine id encoded so that it holds no `/` and no `@`.
  * (An id of this computer never starts with `@`: they are GUIDs.)
  */
-export function sessionKey(machineId: string | null | undefined, id: string): string {
-  return isLocalMachine(machineId) ? id : `@${encodeURIComponent(machineId!)}/${id}`;
-}
+export const sessionKey = machineKey;
 
 /** The machine and the id of a session name; a name without a machine is of this computer. */
 export function splitKey(key: string): Readonly<{ machineId: string; id: string }> {
