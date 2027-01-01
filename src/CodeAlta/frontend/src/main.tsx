@@ -356,6 +356,7 @@ import { GeneralSettings } from "./GeneralSettings";
 import { createHostLiveness, hostCheckInterval, hostPingInterval } from "./hostLiveness";
 import { createSlowCallWatch, installLocalCallPolicy } from "./localCalls";
 import { closingPingInterval, readHostClosing, type HostClosing } from "./hostClosing";
+import { watchDrawing } from "./drawingWatch";
 import { logErrorsEvent, useUnseenLogErrors } from "./unseenLogErrors";
 import { collectSessionRetention, createSessionRetention, navigationStillWanted, type NavigationMoment } from "./sessionRetention";
 import { publishSessionRetention, watchSessionRetention } from "./sessionRetentionRpc";
@@ -2857,6 +2858,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }, [aboutOpen, status?.hostEpoch]);
   // An error of the log marks Settings and its log page until the user looks there.
   const unseenLogErrors = useUnseenLogErrors(demoMode ? null : applicationLogs.errors, status?.hostEpoch);
+  useEffect(() => demoMode ? undefined : watchDrawing(reportToLog), []);
   const shownLocale = useRef(language.locale); shownLocale.current = language.locale;
   // Said once, the first time the installed tool is added to the desktop's applications.
   // The notice may come before the platform is known: it then waits for it, as each platform is told differently.

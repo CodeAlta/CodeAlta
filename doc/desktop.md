@@ -171,12 +171,12 @@ flowchart LR
 - **Answers may come back out of order.** A call that sets a state the host keeps (shown, visible, attached) goes
   through `createOrderedCalls` (`frontend/src/orderedCalls.ts`); a sequence that must stay ordered carries its own
   numbering (the audio chunks of a dictation).
-- **The page watches itself.** Its console and what fails in it unhandled (`frontend/src/pageLog.ts`) go to the log
-  through `boot.report`: the console of the web view is not kept. So the page logs by writing to `console`;
-  `console.debug` stays there, and of an object only its `code` and the names of its parts are logged. Oversized values
-  are omitted whole; the host masks secrets before shortening a report. An error marks Settings (`log-errors` of the
-  shell) until a foreground log viewer acknowledges a snapshot that covers it (`applicationLogs.seen`). Reading in the
-  background does not acknowledge errors.
+- **The page watches itself.** Its console and what fails in it unhandled (`frontend/src/pageLog.ts`), and a web view that
+  gives it no frames (`frontend/src/drawingWatch.ts`), go to the log through `boot.report`: the console of the web view is
+  not kept. So the page logs by writing to `console`; `console.debug` stays there, and of an object only its `code` and
+  the names of its parts are logged. Oversized values are omitted whole; the host masks secrets before shortening a report.
+  An error marks Settings (`log-errors` of the shell) until a foreground log viewer acknowledges a snapshot that covers
+  it (`applicationLogs.seen`). Reading in the background does not acknowledge errors.
 - **Errors.** Every exception of a command is logged with its correlation id (`DesktopRpcExceptionLog`); the page
   gets `internal_error`, never exception text.
 

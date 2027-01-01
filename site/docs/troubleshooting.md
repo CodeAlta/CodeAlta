@@ -60,6 +60,12 @@ The window of CodeAlta Desktop waits for every answer of CodeAlta, so a very bus
 
 The log records what the window waited for and for how long, and each step of the exit: attach it to a report.
 
+### The window stops drawing
+
+The window looks frozen, but CodeAlta still runs and sessions go on. Resizing the window often brings it back.
+
+CodeAlta Desktop notices it when you click, type or scroll: the log has an error that says for how long nothing was drawn and what you did before, and a [red dot](workspace/settings.md#logs-and-recovery) marks the settings. Frames that come late are one warning a minute, which says whether the window itself was busy. Add the log and the details of [About](workspace/readme.md#about-and-updates) to your report.
+
 ## Invalid `config.toml`
 
 CodeAlta checks `~/.alta/config.toml` before it creates providers or sessions. When the file is invalid at startup, a recovery editor opens with the error marked; `Ctrl+S` saves and continues once the file is valid, `Ctrl+Q` exits.
