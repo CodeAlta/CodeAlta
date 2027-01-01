@@ -63,13 +63,14 @@ public sealed partial class ModelHost : IAsyncDisposable
     private readonly HttpClient _network;
     private readonly HttpClient _noRedirect;
     private readonly HttpClient _local;
-    private readonly HardwareProbe _probe;
+    private readonly Func<CancellationToken, Task<HardwareInventory>> _probe;
     private readonly LlamaReleases _releases;
     private readonly HuggingFaceClient _hub;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, ServerSupervisor> _servers = new(StringComparer.Ordinal);
     private readonly List<HostTask> _tasks = [];
     private readonly CancellationTokenSource _disposed = new();
+    private readonly TaskCompletionSource _hardwareRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private HardwareInventory _hardware = new(HardwareProbe.CurrentOs, HardwareProbe.CurrentArchitecture, null, null, [], new MachineLibraries(null, null, null, false, false, null), []);
     private LlamaRelease? _latest;
     private DateTimeOffset _latestAt;
@@ -91,7 +92,9 @@ public sealed partial class ModelHost : IAsyncDisposable
 
     /// <summary>Creates the model host; <see cref="StartAsync"/> reads the machine and starts its servers.</summary>
     /// <param name="options">Where it keeps its files.</param>
-    public ModelHost(ModelHostOptions options)
+    public ModelHost(ModelHostOptions options) : this(options, null) { }
+
+    internal ModelHost(ModelHostOptions options, Func<CancellationToken, Task<HardwareInventory>>? probe)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
@@ -103,7 +106,7 @@ public sealed partial class ModelHost : IAsyncDisposable
             : new HttpClient(options.NetworkHandler, disposeHandler: false);
         _noRedirect.DefaultRequestHeaders.UserAgent.ParseAdd("CodeAlta/1.0");
         _local = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = Timeout.InfiniteTimeSpan };
-        _probe = options.Probe ?? new HardwareProbe();
+        _probe = probe ?? (options.Probe ?? new HardwareProbe()).ProbeAsync;
         _releases = new LlamaReleases(_network, options.GitHubApi);
         _hub = new HuggingFaceClient(_network, _noRedirect, options.HuggingFaceToken, options.HuggingFaceEndpoint);
         Builds = new LlamaBuilds(Path.Combine(options.SharedRoot, "builds"), _network);
@@ -205,14 +208,31 @@ public sealed partial class ModelHost : IAsyncDisposable
     /// <returns>What the machine has.</returns>
     public async Task<HardwareInventory> RefreshHardwareAsync(CancellationToken cancellationToken)
     {
-        var hardware = await _probe.ProbeAsync(cancellationToken).ConfigureAwait(false);
-        lock (_gate)
+        HardwareInventory hardware;
+        try
         {
-            _hardware = hardware;
+            hardware = await _probe(cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                _hardware = hardware;
+            }
+        }
+        finally
+        {
+            _hardwareRead.TrySetResult(); // Also after a failure: who waits gets an inventory that names nothing.
         }
 
         NotifyChanged();
         return hardware;
+    }
+
+    /// <summary>Gives the hardware as it was read last, once the start of the host has tried to read it; nothing is read again.</summary>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <returns>What the machine has.</returns>
+    public async Task<HardwareInventory> GetHardwareAsync(CancellationToken cancellationToken)
+    {
+        await _hardwareRead.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        lock (_gate) return _hardware;
     }
 
     /// <summary>Reads the build the channel of the machine offers now (kept for six hours unless forced).</summary>

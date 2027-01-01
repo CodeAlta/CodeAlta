@@ -329,6 +329,50 @@ public sealed class ModelServersParsingTests
     }
 
     [TestMethod]
+    public async Task HardwareProbe_NamesTheGpusOfLinux_FromTheListsOfTheSystem()
+    {
+        using var temp = TestTempDirectory.Create();
+        void Write(string path, string text)
+        {
+            var full = Path.Combine(temp.Path, path.TrimStart('/'));
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, text);
+        }
+
+        void Card(int index, string vendor, string device, string revision, long? memory)
+        {
+            Write($"/sys/class/drm/card{index}/device/vendor", $"0x{vendor}\n");
+            Write($"/sys/class/drm/card{index}/device/device", $"0x{device}\n");
+            Write($"/sys/class/drm/card{index}/device/revision", $"0x{revision}\n");
+            if (memory is not null) Write($"/sys/class/drm/card{index}/device/mem_info_vram_total", $"{memory}\n");
+        }
+
+        async Task<string[]> NamesAsync()
+            => [.. (await new HardwareProbe((_, _, _) => Task.FromResult<string?>(null), temp.Path).ProbeLinuxAsync("x64", "2.39", CancellationToken.None)).Gpus
+                .Select(static gpu => $"{gpu.Name}{(gpu.Integrated ? ", integrated" : "")}")];
+
+        Card(0, "1002", "744c", "c8", 24L << 30);
+        Card(1, "1002", "164e", "d8", 4L << 30);
+        Card(2, "1002", "7550", "ff", 16L << 30);
+        Card(3, "10de", "2684", "a1", null);
+        Card(4, "8086", "56a0", "08", null);
+        Card(5, "8086", "7d55", "08", null);
+        Card(6, "1002", "15bf", "c1", 4L << 30);
+        Card(7, "8086", "b080", "00", null);
+        CollectionAssert.AreEquivalent(new[] { "AMD GPU gfx1100", "AMD GPU gfx1036, integrated", "AMD GPU gfx1201", "NVIDIA GPU", "Intel GPU, integrated", "Intel GPU, integrated",
+                "AMD GPU gfx1103, integrated", "Intel GPU, integrated" },
+            await NamesAsync(), "without the lists, a GPU is named by what its ids tell");
+
+        Write("/usr/share/libdrm/amdgpu.ids", "# List of AMDGPU IDs\n\n1.0.0\n164E,\tD8,\tAMD Radeon 610M\n15BF,\tC1,\tAMD Radeon 780M Graphics\n744C,\tC8,\tAMD Radeon RX 7900 XTX\n744C,\tCC,\tAMD Radeon RX 7900 XT\n");
+        // A device of another maker with the same id, and a subsystem of a device, are not the GPU.
+        Write("/usr/share/misc/pci.ids", "# PCI IDs\n1001  Other\n\t7550  Not it\n1002  AMD/ATI\n\t7550  Navi 48 [Radeon RX 9070/9070 XT]\n\t\t1002 2684  A board\n"
+            + "10de  NVIDIA Corporation\n\t2684  AD102 [GeForce RTX 4090]\n8086  Intel Corporation\n\t56a0  DG2 [Arc A770]\n\t7d55  Meteor Lake-P [Intel Arc Graphics]\n\tb080  Panther Lake [Arc B390]\n");
+        CollectionAssert.AreEquivalent(new[] { "AMD Radeon RX 7900 XTX", "AMD Radeon 610M, integrated", "AMD Radeon RX 9070/9070 XT", "NVIDIA GeForce RTX 4090", "Intel Arc A770", "Intel Arc Graphics, integrated",
+                "AMD Radeon 780M Graphics, integrated", "Intel Arc B390, integrated" },
+            await NamesAsync());
+    }
+
+    [TestMethod]
     public void Import_ReadsARunScriptOfPcAi()
     {
         var script = """

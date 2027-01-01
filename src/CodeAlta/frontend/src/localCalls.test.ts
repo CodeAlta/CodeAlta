@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NeoRpcCallOptions } from "@neoastra/client";
-import { createPageReports, reportsPerMinute } from "./hostReport";
+import { createHostReport, reportsPerMinute } from "./hostReport";
 import { createSlowCallWatch, installLocalCallPolicy, refusedBeforeRunning, sendUntilAdmitted, withoutTimeout } from "./localCalls";
 
 function fakeTimers() {
@@ -53,14 +53,40 @@ test("a slow call is reported while it waits and when it answers, never given up
   assert.equal(reports.length, 2);
 });
 
-test("a burst of slow calls cannot suppress a message copy failure in the host log", context => {
-  context.mock.method(console, "warn", () => {});
+test("a burst of slow calls cannot suppress a message copy failure in the host log", () => {
   const messages: string[] = [];
-  const { reportToHost, reportSlowCall } = createPageReports(async (_, text) => messages.push(text));
+  const send = async (_: string, text: string) => messages.push(text);
+  const reportSlowCall = createHostReport(send), reportToHost = createHostReport(send);
   for (let i = 0; i <= reportsPerMinute; i++) reportSlowCall("warning", "Waiting for a background call.");
   assert.equal(messages.length, reportsPerMinute);
   reportToHost("warning", "Message copy failed: clipboard_denied.");
   assert.equal(messages.at(-1), "Message copy failed: clipboard_denied.");
+});
+
+test("a report the host refuses is counted, and said with the next one", async () => {
+  const messages: string[] = [];
+  let status = "limited";
+  const reportToHost = createHostReport(async (_, text) => { messages.push(text); return { status }; });
+  reportToHost("warning", "first");
+  await Promise.resolve();
+  await Promise.resolve();
+  status = "ok";
+  reportToHost("warning", "second");
+  assert.equal(messages[1], "second (1 more reports were left out)");
+});
+
+test("a refusal restores the count it was carrying even when replies arrive out of order", async () => {
+  const messages: string[] = [], answers: ((answer: { status: string }) => void)[] = [];
+  const report = createHostReport((_, text) => new Promise(resolve => { messages.push(text); answers.push(resolve); }));
+  const first = report("error", "one");
+  answers[0]({ status: "limited" });
+  await first;
+  const second = report("error", "two"), third = report("error", "three");
+  answers[2]({ status: "limited" });
+  answers[1]({ status: "limited" });
+  await Promise.all([second, third]);
+  report("error", "four");
+  assert.equal(messages[3], "four (3 more reports were left out)");
 });
 
 test("a report that throws never breaks a call", () => {

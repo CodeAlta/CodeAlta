@@ -206,10 +206,14 @@ public sealed partial class HardwareProbe
                 string? architectureName = null;
                 if (vendor == "amd" && deviceId is not null && kfd.TryGetValue(deviceId, out var found)) architectureName = found.Dequeue();
                 architectureName ??= vendor == "amd" ? AmdArchitectureOf(pci) : null;
-                var name = ReadText(Path.Combine(device, "product_name"));
+                var name = ReadText(Path.Combine(device, "product_name")) is { Length: > 0 } product ? product : null;
                 if (name is null && architectureName is not null && rocmNames.TryGetValue(architectureName, out var names) && names.Count > 0) name = names.Dequeue();
+                // The lists below name the GPU of a processor by its model ("AMD Radeon 780M Graphics"), as ROCm names a card: only
+                // its gfx tells it. A GPU that ROCm names is one it runs on, and counts as a card unless its name or its memory says no.
+                var processor = name is null && architectureName is not null && Regex.IsMatch(architectureName, @"^gfx(103[56]|1103|115\w)$");
+                if (name is null && deviceId is not null) name = (vendor == "amd" ? ReadAmdName(deviceId, ReadHex(Path.Combine(device, "revision"))) : null) ?? ReadPciName(vendor, vendorId, deviceId);
                 name ??= vendor switch { "amd" => $"AMD GPU {architectureName ?? pci}", "nvidia" => "NVIDIA GPU", "intel" => "Intel GPU", _ => $"GPU {pci}" };
-                gpus.Add(new GpuInfo("", vendor, name, memory, IsIntegrated(vendor, name, memory), architectureName, pci));
+                gpus.Add(new GpuInfo("", vendor, name, memory, processor || IsIntegrated(vendor, name, memory), architectureName, pci));
             }
         }
         else
@@ -320,6 +324,45 @@ public sealed partial class HardwareProbe
         return result;
     }
 
+    // The name of an AMD GPU in the list of its driver (libdrm), which tells the models of one chip apart by their
+    // revision: "744C, C8, AMD Radeon RX 7900 XTX".
+    private string? ReadAmdName(string deviceId, string? revision)
+    {
+        foreach (var line in (ReadText(Rooted("/usr/share/libdrm/amdgpu.ids")) ?? "").AsSpan().EnumerateLines())
+        {
+            if (!line.StartsWith(deviceId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (line.ToString().Split(',', 3, StringSplitOptions.TrimEntries) is [_, var listed, { Length: > 0 } name] && string.Equals(listed, revision, StringComparison.OrdinalIgnoreCase)) return name;
+        }
+
+        return null;
+    }
+
+    // The name of a GPU in the list of PCI devices of the system. The models of a chip are in brackets:
+    // "AD102 [GeForce RTX 4090]" under the vendor 10de is "NVIDIA GeForce RTX 4090".
+    private string? ReadPciName(string vendor, string vendorId, string deviceId)
+    {
+        var list = ReadText(Rooted("/usr/share/hwdata/pci.ids")) ?? ReadText(Rooted("/usr/share/misc/pci.ids"));
+        var inVendor = false;
+        foreach (var line in (list ?? "").AsSpan().EnumerateLines())
+        {
+            if (line.IsEmpty || line[0] == '#') continue;
+            if (line[0] != '\t')
+            {
+                if (inVendor) return null;
+                inVendor = line.StartsWith(vendorId, StringComparison.OrdinalIgnoreCase);
+            }
+            else if (inVendor && line[1..].StartsWith(deviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                var name = line[(1 + deviceId.Length)..].Trim().ToString();
+                if (Regex.Match(name, @"\[(.+)\]$") is { Success: true } models) name = models.Groups[1].Value;
+                var maker = vendor switch { "amd" => "AMD", "nvidia" => "NVIDIA", "intel" => "Intel", _ => "" };
+                return name.StartsWith(maker, StringComparison.OrdinalIgnoreCase) ? name : $"{maker} {name}";
+            }
+        }
+
+        return null;
+    }
+
     private (string? Version, string? Path) ReadLinuxRocm()
     {
         var opt = Rooted("/opt");
@@ -374,10 +417,11 @@ public sealed partial class HardwareProbe
     }
 
     // The GPU of a processor has a small carve-out of memory, or a name without a model: "AMD Radeon(TM) Graphics",
-    // "Intel(R) UHD Graphics". Only the order of the GPUs depends on it.
+    // "Intel(R) UHD Graphics". Of Intel, only the Arc A and the Arc B from B50 and B570 on are cards: "Arc Graphics",
+    // "Arc 140V" and "Arc B390" are in processors.
     private static bool IsIntegrated(string vendor, string name, long? memory)
-        => vendor == "intel" && !name.Contains("Arc", StringComparison.OrdinalIgnoreCase)
-           || vendor == "amd" && Regex.IsMatch(name, @"^AMD Radeon(\(TM\))? Graphics$|^AMD GPU gfx(103[56]|11[05]\w)", RegexOptions.IgnoreCase)
+        => vendor == "intel" && !Regex.IsMatch(name, @"\bArc\b.*\b(A|B[5-9])\d", RegexOptions.IgnoreCase)
+           || vendor == "amd" && Regex.IsMatch(name, @"^AMD Radeon(\(TM\))? Graphics$", RegexOptions.IgnoreCase)
            || memory is > 0 and <= 2L * 1024 * 1024 * 1024 && vendor != "nvidia";
 
     /// <summary>The gfx of an AMD GPU from its PCI ids, for the common cards; null for the others (Windows has no KFD).</summary>

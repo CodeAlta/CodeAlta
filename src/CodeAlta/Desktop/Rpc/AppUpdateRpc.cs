@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using CodeAlta.Core.Processes;
@@ -107,21 +106,6 @@ internal sealed class AppUpdateService : IAsyncDisposable
 
     /// <summary>The version of the .NET runtime the application runs on; its tests choose it.</summary>
     internal Version Runtime { get; init; } = Environment.Version;
-
-    /// <summary>
-    /// How that runtime names itself (<c>.NET 11.0.0-rc.1.25451.107</c>), which says a preview where
-    /// <see cref="Runtime"/> does not; its tests choose it.
-    /// </summary>
-    internal string RuntimeDescription { get; init; } = RuntimeInformation.FrameworkDescription;
-
-    /// <summary>The folder of the .NET runtime the application runs on, null when it is not known; its tests choose it.</summary>
-    internal string? RuntimeDirectory { get; init; } = Path.GetDirectoryName(typeof(object).Assembly.Location) is { Length: > 0 } folder ? folder : null;
-
-    /// <summary>The .NET installation that runtime belongs to, null when it is not known; its tests choose it.</summary>
-    internal string? DotnetRoot { get; init; } = DesktopIntegration.DotnetRoot();
-
-    /// <summary>The program that was started, null when it is not known; its tests choose it.</summary>
-    internal string? Executable { get; init; } = Environment.ProcessPath;
 
     /// <summary>Whether the application runs on macOS; its tests choose it.</summary>
     internal bool MacOS { get; init; } = OperatingSystem.IsMacOS();
@@ -355,24 +339,13 @@ internal sealed class AppUpdateService : IAsyncDisposable
 
     /// <summary>
     /// Whether the .NET runtime should be updated: <c>outdated</c> on macOS before <see cref="MacMinimumRuntime"/>,
-    /// <c>current</c> otherwise, with the running version and the oldest one that is safe; and where that runtime, its
-    /// .NET installation and the program are, for the About page.
+    /// <c>current</c> otherwise, with the running version and the oldest one that is safe.
     /// </summary>
     [NeoRpcMethod("runtimeStatus")]
     public AppRuntimeResponse RuntimeStatus(AppUpdateRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return new(MacOS && Runtime < MacMinimumRuntime ? "outdated" : "current", Runtime.ToString(3), MacMinimumRuntime.ToString(3))
-        {
-            FullVersion = FullVersionOf(RuntimeDescription), Directory = RuntimeDirectory, DotnetRoot = DotnetRoot, Executable = Executable,
-        };
-    }
-
-    // ".NET 11.0.0-rc.1.25451.107" names the version "11.0.0-rc.1.25451.107"; a name written otherwise is given whole.
-    private static string? FullVersionOf(string description)
-    {
-        var version = (description.StartsWith(".NET ", StringComparison.Ordinal) ? description[5..] : description).Trim();
-        return version.Length > 0 ? version : null;
+        return new(MacOS && Runtime < MacMinimumRuntime ? "outdated" : "current", Runtime.ToString(3), MacMinimumRuntime.ToString(3));
     }
 
     /// <summary>Opens the download page of the .NET runtime in the user's browser.</summary>
@@ -621,17 +594,4 @@ internal sealed record AppUpdateInstallState(
 /// <param name="Status"><c>outdated</c> when the .NET runtime should be updated, <c>current</c> otherwise.</param>
 /// <param name="Version">The version of the .NET runtime the application runs on.</param>
 /// <param name="MinimumVersion">The oldest version that is safe.</param>
-internal sealed record AppRuntimeResponse(string Status, string Version, string MinimumVersion)
-{
-    /// <summary>The version as the runtime names it, with what says a preview (<c>11.0.0-rc.1.25451.107</c>); null when it names none.</summary>
-    public string? FullVersion { get; init; }
-
-    /// <summary>The folder of the .NET runtime the application runs on; null when it is not known.</summary>
-    public string? Directory { get; init; }
-
-    /// <summary>The .NET installation that runtime belongs to, the folder of <c>dotnet</c>; null when it is not known.</summary>
-    public string? DotnetRoot { get; init; }
-
-    /// <summary>The program that was started; null when it is not known.</summary>
-    public string? Executable { get; init; }
-}
+internal sealed record AppRuntimeResponse(string Status, string Version, string MinimumVersion);

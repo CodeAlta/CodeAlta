@@ -3,17 +3,7 @@ import katex from "katex";
 // `\ce{…}` and `\pu{…}` for chemistry, and the LaTeX of the formulas in a copied selection.
 import "katex/contrib/mhchem";
 import "katex/contrib/copy-tex";
-
-const r = String.raw;
-// Commands that models write and KaTeX does not have. `\label` is read and shows nothing: KaTeX does not number equations.
-const builtInMacros: Readonly<Record<string, string>> = Object.freeze({
-  [r`\DeclareMathOperator`]: r`\gdef#1{\operatorname{#2}}`,
-  [r`\label`]: r`\vphantom{#1}`,
-  [r`\abs`]: r`\left\lvert #1 \right\rvert`,
-  [r`\norm`]: r`\left\lVert #1 \right\rVert`,
-  [r`\dv`]: r`\frac{\mathrm{d}#1}{\mathrm{d}#2}`,
-  [r`\pdv`]: r`\frac{\partial #1}{\partial #2}`,
-});
+import { builtInMacros } from "./mathMacros";
 
 /** The formulas of one text, drawn in order: a macro that one of them defines serves the next ones. */
 export type MathFormulas = Readonly<{ render(tex: string, display: boolean): string }>;
@@ -30,7 +20,7 @@ export function createMathLibrary(view: Window & typeof globalThis): MathLibrary
     ADD_TAGS: ["semantics", "annotation"], ADD_ATTR: ["encoding"] });
   return {
     formulas() {
-      const macros: Record<string, string> = { ...builtInMacros };
+      const macros = { ...builtInMacros };
       const options = (display: boolean) => ({ displayMode: display, output: "htmlAndMathml" as const, trust: false, strict: "ignore" as const,
         maxExpand: 1000, maxSize: 50, macros, globalGroup: true });
       return {

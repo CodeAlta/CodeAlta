@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, ButtonGroup, HTMLSelect, InputGroup, PopoverNext, Switch } from "@blueprintjs/core";
-import type { ApplicationLogLevelsRequest, ApplicationLogLevelsResponse, ApplicationLogLevelsSaveRequest, ApplicationLogsRequest, ApplicationLogsResponse } from "#neoastra";
+import type { ApplicationLogLevelsRequest, ApplicationLogLevelsResponse, ApplicationLogLevelsSaveRequest, ApplicationLogsRequest, ApplicationLogsResponse, ApplicationLogsSeenRequest, ApplicationLogsErrors } from "#neoastra";
 import { AppIcon } from "./AppIcon";
 import { logClearTarget, type createApplicationLogClearActions } from "./applicationLogClear";
 import { changeLogLevels, countLogFeatures, filterLogRows, logLevelTone, logRowFeature, logTime, type LogTone } from "./applicationLogView";
@@ -10,7 +10,7 @@ import type { MessageKey } from "./localization";
 const refreshMilliseconds = 2000;
 const filters: readonly ["all" | LogTone, MessageKey][] = [["all", "All"], ["info", "Info"], ["warning", "Warnings"], ["error", "Errors"]];
 // The names of the features and of the levels the host knows, in the language of the window; another one shows as the host names it.
-const featureNames: Readonly<Record<string, MessageKey>> = { system: "System", providers: "Providers", sessions: "Sessions", tools: "Tools",
+const featureNames: Readonly<Record<string, MessageKey>> = { system: "System", interface: "Interface", providers: "Providers", sessions: "Sessions", tools: "Tools",
   issues: "Issue trackers", git: "Git", mcp: "MCP", plugins: "Plugins", search: "Search", speech: "Speech", mobile: "Mobile" };
 const levelNames: Readonly<Record<string, MessageKey>> = { trace: "Trace", debug: "Debug", info: "Info", warn: "Warning", error: "Error" };
 
@@ -44,8 +44,9 @@ function valid(value: ApplicationLogsResponse): boolean {
  * scrolled up. The messages are filtered by level, by feature (the issue trackers, the providers...) and by words;
  * the levels of the features, which say what is written to the log, are changed here and saved at once.
  */
-export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = null, focusLevels = null, levelsRevision }: {
+export function ApplicationLogsPanel({ read, seen, clearActions, levelsApi, epoch = null, focusLevels = null, levelsRevision }: {
   read: (request: ApplicationLogsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ApplicationLogsResponse>;
+  seen?: (request: ApplicationLogsSeenRequest) => Promise<ApplicationLogsErrors>;
   clearActions: ReturnType<typeof createApplicationLogClearActions>;
   levelsApi?: ApplicationLogLevelsApi;
   /** The epoch of the host a change of the levels names. */
@@ -112,9 +113,30 @@ export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = nu
       .catch(() => setLevelsError(true)).finally(() => setLevelsSaving(false));
   };
 
-  const target = snapshot && logClearTarget(snapshot);
+  const target = useMemo(() => snapshot && logClearTarget(snapshot), [snapshot]);
   const clearedPage = !!target && clearState.kind === "confirmed" && clearState.target?.boundary === target.boundary
     && clearState.target.captureId === target.captureId;
+  // A read may finish in a background window. Acknowledge only a snapshot presented in the foreground.
+  const acknowledged = useRef<string | null>(null);
+  useEffect(() => {
+    if (!seen || !target || clearedPage) return;
+    const { captureId, boundary, grant } = target;
+    const key = `${captureId}:${boundary}`;
+    const acknowledge = () => {
+      if (document.hidden || !document.hasFocus() || acknowledged.current === key) return;
+      acknowledged.current = key;
+      // An expired grant or a newer error needs a fresh snapshot.
+      const retry = () => { if (acknowledged.current === key) acknowledged.current = null; };
+      void seen({ captureId, boundary, grant }).then(answer => { if (answer.unseen) retry(); }, retry);
+    };
+    acknowledge();
+    window.addEventListener("focus", acknowledge);
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => {
+      window.removeEventListener("focus", acknowledge);
+      document.removeEventListener("visibilitychange", acknowledge);
+    };
+  }, [seen, target, clearedPage]);
   const clearAllowed = !!target && !clearedPage && (clearState.kind === "idle" || clearState.kind === "confirmed"
     && clearState.target?.captureId === target.captureId && BigInt(target.boundary) > BigInt(clearState.target.boundary)
     && target.grant !== clearState.target.grant);

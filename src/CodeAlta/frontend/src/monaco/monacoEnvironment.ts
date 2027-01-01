@@ -27,11 +27,13 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import { builtinCodeFont, codeLineHeight, defaultFontPreferences, validCodeFontSize } from "../fonts/codeFonts";
 import { fontPreferencesEvent } from "../fonts/fontPreferences";
 import { shellColor } from "../shellColors";
+import { installClipboardService } from "./clipboardService";
 import { installDeadKeys } from "./deadKeys";
 import { installEditorFocus } from "./editorFocus";
 
 // Vite emits a same-origin worker: no CDN, inline script, eval or blob CSP exception.
 globalThis.MonacoEnvironment = Object.freeze({ getWorker: () => new EditorWorker() });
+installClipboardService();
 // One editor of the page has the text focus, also when the browser announced no change of focus.
 installEditorFocus(monaco);
 installDeadKeys(monaco);

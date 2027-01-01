@@ -46,6 +46,19 @@ public sealed class DesktopPageRecoveryTests
     }
 
     [TestMethod]
+    public void FailureThatComesAgainIsToldOnceAPeriod()
+    {
+        var clock = new Clock();
+        var recovery = new DesktopPageRecovery(() => { }, clock);
+
+        Assert.IsTrue(recovery.IsNews(NeoProcessFailureKind.ProcessUnresponsive));
+        Assert.IsFalse(recovery.IsNews(NeoProcessFailureKind.ProcessUnresponsive));
+        Assert.IsTrue(recovery.IsNews(NeoProcessFailureKind.BrowserProcessExited), "another kind is another failure");
+        clock.Advance(DesktopPageRecovery.Period);
+        Assert.IsTrue(recovery.IsNews(NeoProcessFailureKind.ProcessUnresponsive));
+    }
+
+    [TestMethod]
     public void ViewThatIsGoneIsNotAFailure()
     {
         var recovery = new DesktopPageRecovery(() => throw new ObjectDisposedException("view"), new Clock());

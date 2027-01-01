@@ -50,7 +50,7 @@ public sealed class DesktopAppUpdateTests
         var opened = new List<string>();
         AppUpdateService Service(string runtime, bool macOS) => new("1.2.0", (package, current, prerelease, _) =>
             Task.FromResult(new CodeAltaNuGetUpdateCheckResult(package, current, current, true, false, prerelease)), address => { opened.Add(address); return true; })
-            { Runtime = Version.Parse(runtime), MacOS = macOS, RuntimeDescription = "", RuntimeDirectory = null, DotnetRoot = null, Executable = null };
+            { Runtime = Version.Parse(runtime), MacOS = macOS };
 
         await using var outdated = Service("10.0.15", macOS: true);
         Assert.AreEqual(new AppRuntimeResponse("outdated", "10.0.15", "11.0.0"), outdated.RuntimeStatus(new()));
@@ -65,39 +65,6 @@ public sealed class DesktopAppUpdateTests
         // The version as Environment.Version gives it, with a revision.
         await using var revised = Service("11.0.0.0", macOS: true);
         Assert.AreEqual(new AppRuntimeResponse("current", "11.0.0", "11.0.0"), revised.RuntimeStatus(new()));
-    }
-
-    [TestMethod]
-    public async Task RuntimeStatus_SaysWhereTheRuntimeItsInstallationAndTheProgramAre()
-    {
-        // What the About page shows: the runtime this process runs on, the .NET installation it comes from, and the program.
-        await using var running = new AppUpdateService("1.2.0");
-        var status = running.RuntimeStatus(new());
-        Assert.AreEqual(Environment.Version.ToString(3), status.Version);
-        // The version as the runtime names itself: the one of a preview says so.
-        Assert.AreEqual(System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, ".NET " + status.FullVersion);
-        Assert.IsNotNull(status.Directory);
-        Assert.IsTrue(File.Exists(Path.Combine(status.Directory, Path.GetFileName(typeof(object).Assembly.Location))), status.Directory);
-        Assert.AreEqual(Environment.ProcessPath, status.Executable);
-        // The tests run on the shared runtime of a .NET installation: the folder that holds `shared/Microsoft.NETCore.App/<version>`.
-        Assert.IsNotNull(status.DotnetRoot, status.Directory);
-        Assert.AreEqual(Path.GetFullPath(status.Directory), Path.GetFullPath(Path.Combine(status.DotnetRoot, "shared", "Microsoft.NETCore.App", Path.GetFileName(status.Directory))));
-        Assert.IsTrue(File.Exists(Path.Combine(status.DotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")), status.DotnetRoot);
-
-        // A window without an installed application behind it runs on a runtime all the same.
-        await using var unavailable = new AppUpdateService();
-        Assert.AreEqual(status, unavailable.RuntimeStatus(new()));
-
-        await using var chosen = new AppUpdateService("1.2.0")
-        {
-            Runtime = new(11, 0, 0), RuntimeDescription = ".NET 11.0.0-rc.1.25451.107", MacOS = false,
-            RuntimeDirectory = "/opt/dotnet/shared/Microsoft.NETCore.App/11.0.0-rc.1.25451.107", DotnetRoot = "/opt/dotnet", Executable = "/home/me/.dotnet/tools/alta",
-        };
-        Assert.AreEqual(new AppRuntimeResponse("current", "11.0.0", "11.0.0")
-        {
-            FullVersion = "11.0.0-rc.1.25451.107", Directory = "/opt/dotnet/shared/Microsoft.NETCore.App/11.0.0-rc.1.25451.107", DotnetRoot = "/opt/dotnet",
-            Executable = "/home/me/.dotnet/tools/alta",
-        }, chosen.RuntimeStatus(new()));
     }
 
     [TestMethod]

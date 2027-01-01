@@ -375,6 +375,12 @@ internal static class DesktopCommandLine
         return true;
     }
 
+    /// <summary>
+    /// Whether the argument after an option is its value, and no option itself even when it starts with <c>-</c>, as a prompt
+    /// may. The roots of an isolated start are not named: theirs are full paths.
+    /// </summary>
+    internal static bool TakesValue(string option) => option is SpaceOption or ProfileOption or OpenUrlOption or PromptOption or McpHostOption or McpPortOption;
+
     // A start on the ~/.alta profile, or on a separate one (--profile, CODEALTA_HOME): --dev, --wait or --exit, and the
     // folders it adds as projects with the spaces they join. Null when the arguments are not those of such a start (the
     // isolated roots, an unknown option).
@@ -387,9 +393,9 @@ internal static class DesktopCommandLine
         {
             var token = args[check];
             if (token == "--") break;
-            if (token is SpaceOption or ProfileOption or OpenUrlOption or PromptOption)
+            if (TakesValue(token))
             {
-                check++; // Skip option value (which may start with '-' for --prompt).
+                check++;
                 continue;
             }
             if (token.StartsWith('-') && token is not (CodeAltaInstanceProfile.DeveloperOption or ExitOption or WaitOption))

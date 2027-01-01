@@ -1,3 +1,4 @@
+import { reportSlowCall, reportToLog } from "./pageReports";
 import { Button, Checkbox, Classes, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
 import { connect, onDiagnostic } from "@neoastra/client";
 import { rpcFailureCode } from "./rpcDiagnostics";
@@ -51,7 +52,7 @@ import {
   type ReminderListResponse,
   type ReminderDetailRequest,
   type ConfigurationSnapshot, type WorkspaceClaudeCodeConversation, type WorkspaceMovedSession, type WorkspaceProject, type WorkspaceSession, type WorkspaceSnapshot, type WorkspaceWantedSearch,
-  desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
+  desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
   skills as skillsApi, snippets as snippetsApi, scenes as scenesApi,
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
@@ -64,7 +65,7 @@ import { archivedSessions, loadWorkspace, omittedSessions, sessionListChange, se
 import { History } from "./HistoryPanel";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
 import { backgroundCalls, runningBackgroundTasks, type BackgroundCallState } from "./backgroundTasks";
-import { MessageCopyReporterContext, MessageLinksContext } from "./TimelineMessage";
+import { MessageLinksContext } from "./TimelineMessage";
 import { markdownHrefKind, openMarkdownLink, type MarkdownLinkScope } from "./markdownLinks";
 import { createMarkdownImageCache, markdownImageRequest, type MarkdownImages } from "./markdownImages";
 import { MarkdownChartDataContext, MarkdownImagesContext, MarkdownLinkScopeContext, TerminalPasteContext } from "./MarkdownContent";
@@ -257,7 +258,6 @@ import { WorkflowsPanel } from "./workflows/WorkflowsPanel";
 import { RunTab } from "./workflows/RunTab";
 import { OpenRunContext } from "./workflows/openRun";
 import { createMessageReader, MessageReaderContext } from "./wholeMessage";
-import type { MessageCopyFailure } from "./messageCopy";
 import { createWorkflowsHub } from "./workflows/workflowsHub";
 import { ScriptRunActionsContext } from "./scriptCard/SaveAsScript";
 import { SessionResumeContext } from "./resumeCard/TimelineResumeCard";
@@ -326,7 +326,7 @@ import { DiskUsagePanel } from "./diskUsage/DiskUsagePanel";
 import { createDiskUsageHub } from "./diskUsage/diskUsageHub";
 import "./diskUsage/diskUsage.css";
 import { useStorageMaintenance } from "./storage/useStorageMaintenance";
-import { browser as browserApi, diskUsage as diskUsageApi, storage } from "#neoastra";
+import { browser as browserApi, diskUsage as diskUsageApi, storage, type BootSystemInfo } from "#neoastra";
 import { BrowserTab, browserNotice } from "./browser/BrowserTab";
 import { OpenBrowserContext } from "./browser/openBrowser";
 import { keyOfChord, setBrowserShortcuts, shortcutChords } from "./browser/browserShortcuts";
@@ -356,7 +356,8 @@ import { GeneralSettings } from "./GeneralSettings";
 import { createHostLiveness, hostCheckInterval, hostPingInterval } from "./hostLiveness";
 import { createSlowCallWatch, installLocalCallPolicy } from "./localCalls";
 import { closingPingInterval, readHostClosing, type HostClosing } from "./hostClosing";
-import { createPageReports } from "./hostReport";
+import { watchDrawing } from "./drawingWatch";
+import { logErrorsEvent, useUnseenLogErrors } from "./unseenLogErrors";
 import { collectSessionRetention, createSessionRetention, navigationStillWanted, type NavigationMoment } from "./sessionRetention";
 import { publishSessionRetention, watchSessionRetention } from "./sessionRetentionRpc";
 import { SessionRetentionGate } from "./SessionRetentionGate";
@@ -618,7 +619,6 @@ const demoMode = import.meta.env.VITE_DEMO_MODE === "true";
 // The account of Claude Code the last cloud session was started with: the next one starts with it.
 const cloudProviderKey = "codealta.desktop.cloudProvider.v1";
 // Every call of the page to its host waits for its answer: none is given up on a timer, and a slow one is logged.
-const { reportToHost, reportSlowCall } = createPageReports((level, message) => boot.report({ level, message }));
 if (!demoMode) installLocalCallPolicy(createSlowCallWatch(reportSlowCall));
 const noSubscription = () => () => { };
 const noBookmarkProjects: readonly { id: string; name: string }[] = [];
@@ -724,7 +724,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const value = await boot.status({});
     setClosing(readHostClosing(value));
     return value;
-  }, { pingInterval: () => closingRef.current ? closingPingInterval : hostPingInterval, report: reportToHost }));
+  }, { pingInterval: () => closingRef.current ? closingPingInterval : hostPingInterval, report: reportToLog }));
   const hostState = useSyncExternalStore(hostLiveness.subscribe, hostLiveness.getSnapshot);
   // Only a lost connection stops what needs the host: a busy host is waited for, and the window says so.
   const hostLost = hostState.lost;
@@ -1225,8 +1225,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     }).catch(error => {
       if (lifetime.signal.aborted) return;
       retention.invalidate();
-      console.warn("[CodeAlta RPC] connection unavailable", { code: rpcFailureCode(error) });
-      reportToHost("warning", `The window could not connect to its host (${rpcFailureCode(error)}): it offers a reload.`);
+      console.warn(`[CodeAlta RPC] The window could not connect to its host (${rpcFailureCode(error)}): it offers a reload.`);
       // Without a connection no call of this page can answer: the window says so and offers the reload, the way out.
       setLinkLost(true);
     });
@@ -2810,22 +2809,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (!signal.aborted && !updateChecked.current) setAppUpdateResult({ status: "failed", packageId: "CodeAlta", currentVersion: "", latestVersion: null, command: null, releaseNotes: null, canInstall: false, installed: null });
     });
   }
-  // A .NET runtime that can crash the application is said once a window, with the way to the download page. The About
-  // page shows what the host said of that runtime.
-  const [appRuntime, setAppRuntime] = useState<AppRuntimeResponse | null>(null);
-  const runtimeAsked = useRef(false);
-  function readRuntime() {
-    if (runtimeAsked.current) return;
-    runtimeAsked.current = true;
+  // A .NET runtime that can crash the application is said once a window, with the way to the download page.
+  const aboutOpen = settingsOpen && settingsSection === "about";
+  const runtimeChecked = useRef(false);
+  function checkRuntime() {
+    if (runtimeChecked.current) return;
+    runtimeChecked.current = true;
     void appUpdate.runtimeStatus({}, { timeoutMilliseconds: 15_000 }).then(runtime => {
-      setAppRuntime(runtime);
       const toast = runtimeNotification(runtime, shownLocale.current,
         () => void appUpdate.openRuntimeDownload({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The page names the version to install. */ }));
       if (toast) showToast(toast, "runtime-update");
-      // A host that does not answer says nothing of its runtime: it is asked again when the About page opens.
-    }, () => { runtimeAsked.current = false; });
+    }, () => { runtimeChecked.current = false; });
   }
-  useEffect(() => { if (status?.hostEpoch) readRuntime(); }, [status?.hostEpoch]);
+  useEffect(() => { if (status?.hostEpoch) checkRuntime(); }, [status?.hostEpoch]);
   useEffect(() => {
     if (!status?.hostEpoch) return;
     const abort = new AbortController();
@@ -2839,15 +2835,30 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     return () => { abort.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", again); window.removeEventListener("focus", again); };
   }, [status?.hostEpoch]);
   // The About page shows the result: it is asked for again when the page opens.
-  const aboutOpen = settingsOpen && settingsSection === "about";
   useEffect(() => {
-    if (!aboutOpen || !status?.hostEpoch || !updateChecked.current) return;
+    if (!aboutOpen || !status?.hostEpoch) return;
+    checkRuntime();
+    if (!updateChecked.current) return;
     const abort = new AbortController();
     checkForUpdate(true, abort.signal);
     return () => abort.abort();
   }, [aboutOpen, status?.hostEpoch]);
-  // So is the runtime, when the host did not say it at the start.
-  useEffect(() => { if (aboutOpen && status?.hostEpoch) readRuntime(); }, [aboutOpen, status?.hostEpoch]);
+  // What the host runs on is read each time the page opens: the screens and the power mode change.
+  const [systemInfo, setSystemInfo] = useState<BootSystemInfo | null>(null);
+  useEffect(() => {
+    setSystemInfo(null);
+    if (!aboutOpen || !status?.hostEpoch) return;
+    const abort = new AbortController();
+    void boot.systemInfo({}, { signal: abort.signal }).then(value => {
+      if (!abort.signal.aborted) setSystemInfo(value);
+    }, () => {
+      if (!abort.signal.aborted) setSystemInfo({ status: "failed", facts: [] });
+    });
+    return () => abort.abort();
+  }, [aboutOpen, status?.hostEpoch]);
+  // An error of the log marks Settings and its log page until the user looks there.
+  const unseenLogErrors = useUnseenLogErrors(demoMode ? null : applicationLogs.errors, status?.hostEpoch);
+  useEffect(() => demoMode ? undefined : watchDrawing(reportToLog), []);
   const shownLocale = useRef(language.locale); shownLocale.current = language.locale;
   // Said once, the first time the installed tool is added to the desktop's applications.
   // The notice may come before the platform is known: it then waits for it, as each platform is told differently.
@@ -2879,7 +2890,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         // A StrictMode probe must not consume the main window's cold-start notices.
         await Promise.resolve();
         if (abort.signal.aborted) return;
-        for await (const notice of await desktopShell.watch({}, { signal: abort.signal })) {
+        const notices = await desktopShell.watch({}, { signal: abort.signal });
+        window.dispatchEvent(new Event(logErrorsEvent)); // An error written before the page watched was not told.
+        for await (const notice of notices) {
           if (abort.signal.aborted) return;
           if (notice.kind === "entry-added") { if (currentPlatform.current) announceEntry(currentPlatform.current); else entryPending.current = true; }
           else if (notice.kind === "exit-requested") requestExit.current();
@@ -2949,6 +2962,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               ? "No file dialog is available on this desktop: drop the files on the prompt or paste them instead." : "The file dialog could not be shown.") }, "file-dialog-problem");
           // A plugin was built again, started or stopped while the application runs.
           else if (notice.kind === "plugins-changed") { setPluginRevision(value => value + 1); window.dispatchEvent(new Event(pluginsChangedEvent)); }
+          else if (notice.kind === "log-errors") window.dispatchEvent(new Event(logErrorsEvent));
           // A use of a secret that asks before use started or stopped waiting for the user: its prompt reads them again.
           else if (notice.kind === "secrets-pending") window.dispatchEvent(new Event(secretsPendingEvent));
         }
@@ -7679,7 +7693,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 label: t("Bookmarks"), title: `${t("Bookmarks")} (Ctrl+G, Ctrl+F)`, onClick: () => openFile(bookmarksTab) },
             ]}
             last={<><PluginButtons place="Rail" context={pluginButtonContext} />
-              <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={16} />} className="activity-settings" aria-label={t("Settings & extensions")} title={`${t("Settings & extensions")} (Ctrl+,)`} onClick={() => navigate("appearance")} /></>} />}
+              <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={16} />} className="activity-settings" aria-label={unseenLogErrors ? `${t("Settings & extensions")} (${t("New errors in the log")})` : t("Settings & extensions")}
+                title={`${t("Settings & extensions")} (Ctrl+,)${unseenLogErrors ? ` · ${t("New errors in the log")}` : ""}`} onClick={() => navigate("appearance")}>
+                {unseenLogErrors && <span className="activity-rail-dot log-error-dot" aria-hidden="true" />}</Button></>} />}
         </WindowBrand>
         {!secondary && <TitleBarActions mode={titleBarButtons}>
           {/* The Fleet button opens the Fleet canvas, whose Settings button is one click away; Settings while its plugin does not run. */}
@@ -8453,7 +8469,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             : null}
           </div>}</SessionTabStrip></main></ProjectReferenceContext.Provider></ModelReferenceContext.Provider>} />
       </div>
-    {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings}
+    {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings} unseenLogErrors={unseenLogErrors}
       spaces={spacesState.available ? spacesState.spaces : []} spacePage={spacePage} onSpacePage={setSpacePage}
       pluginPages={owned ? allPluginPages : []} pluginPage={pluginPage} onPluginPage={openPluginSettings}
       search={{ entries: searchableSettingEntries, source: settingValues, revision: settingsRevision, focusOnOpen: settingsFocusSearch.current, resetRef: resetSettingsSearch }}>
@@ -8492,7 +8508,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "labels" ? <LabelSettings hub={labelsHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         canEdit={owned && !!mutation?.capability.canMutate()} focus={labelFocus} />
       : settingsSection === "about" ? <AboutSettings status={status} bootError={!!error} demo={demoMode} logo={logoUrl}
-        update={owned ? appUpdateResult : undefined} updateInstall={owned ? appUpdateInstall : undefined} runtime={owned ? appRuntime : undefined}
+        update={owned ? appUpdateResult : undefined} updateInstall={owned ? appUpdateInstall : undefined} system={owned ? systemInfo : undefined}
         onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} onCancelInstallUpdate={cancelUpdate} onRestartUpdate={restartForUpdate}
         hideReleaseNotes={releaseNotesPreferences.hideOnStartup}
         onHideReleaseNotes={hide => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup: hide })} />
@@ -8575,7 +8591,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "config" ? <ConfigEditorPanel epoch={owned ? status!.hostEpoch : null} project={settingsProject} onApplied={() => void refreshConfiguration()}
         onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "logs" ? <>
-        <ApplicationLogsPanel clearActions={logClearActions} read={demoMode
+        <ApplicationLogsPanel clearActions={logClearActions} seen={demoMode ? undefined : applicationLogs.seen} read={demoMode
           ? async () => ({ status: "unavailable", rows: [], captureOmitted: "0", readOmitted: 0, captureId: null, boundary: "0", grant: "" }) : applicationLogs.read}
           levelsApi={demoMode ? undefined : applicationLogs} epoch={owned ? status!.hostEpoch : null} focusLevels={logsLevelsFocus} levelsRevision={settingsChanges} /></>
       : settingsSection === "providers" ? owned && status?.hostEpoch
@@ -8881,9 +8897,11 @@ const fleetSettingsPages: ReadonlySet<string> = new Set(settingsGroups.find(({ g
 
 // Native modal matches the other shell dialogs: showModal supplies inert background,
 // browser-managed focus trapping and nested native About dialog top-layer ordering.
-function SettingsOverlay({ section, onSection, onClose, spaces, spacePage, onSpacePage, pluginPages, pluginPage, onPluginPage, search, children }: {
+function SettingsOverlay({ section, onSection, onClose, unseenLogErrors, spaces, spacePage, onSpacePage, pluginPages, pluginPage, onPluginPage, search, children }: {
   section: SettingsSection; onSection: (section: SettingsSection) => void;
   onClose: () => void;
+  /** Whether the page of the log is marked: an error was written since the user last looked at it. */
+  unseenLogErrors: boolean;
   /** The spaces, each a page of the Spaces group; empty in a window whose host keeps none. */
   spaces: readonly Space[];
   spacePage: SpacePageTarget | null; onSpacePage: (page: SpacePageTarget | null) => void;
@@ -8967,7 +8985,8 @@ function SettingsOverlay({ section, onSection, onClose, spaces, spacePage, onSpa
           : <div key={group} className="settings-dialog-group">
             <h3>{t(group)}</h3>
             {pages.map(({ id, label, icon }) => <button key={id} type="button" aria-current={counts === null && section === id ? "page" : undefined}
-              data-settings-section={id} data-dimmed={dimmed(id) || undefined} onClick={() => selectSection(id)}><AppIcon name={icon} size={16} /><span>{t(label)}</span>{count(id)}</button>)}
+              data-settings-section={id} data-dimmed={dimmed(id) || undefined} onClick={() => selectSection(id)}><AppIcon name={icon} size={16} /><span>{t(label)}</span>{count(id)}
+              {id === "logs" && unseenLogErrors && <small className="log-error-dot" role="img" aria-label={t("New errors in the log")} title={t("New errors in the log")} />}</button>)}
             {/* Each plugin that has a settings page has its own, after the pages of the extensions, named and iconed as its canvas. */}
             {group === "Extensions" && pluginPages.map(page => {
               const id = page.canvasId ? `plugin/${page.pluginKey}/${page.canvasId}` : `plugin/${page.pluginKey}`;
@@ -9395,9 +9414,6 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   // The whole text of a message the history page shows the start of, read when its card asks for it.
   const readMessage = useMemo(() => pluginEpoch === null ? null : createMessageReader(toolCalls.readMessage, pluginEpoch, session.id),
     [pluginEpoch, session.id, rewinds]);
-  const reportMessageCopyFailure = useCallback((reason: MessageCopyFailure) => {
-    reportToHost("warning", `Message copy failed: ${reason}.`);
-  }, []);
   // The window of a fork or a rewind of this session: a command, a prompt of the timeline or the menu of its row
   // asks for it, and the pane that has the session shows it.
   const branchRequest = useSyncExternalStore(branch ? branch.requests.subscribe : noSubscription, () => branch?.requests.forSession(session.id) ?? null);
@@ -9484,7 +9500,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const [quoteComposer, setQuoteComposer] = useState<{ insertQuote: (quote: string) => boolean } | null>(null);
   const canQuoteSelection = !demoMode && ownedSession && !session.archived && !heldElsewhere
     && !inCloud(session) && !elsewhere.covers && observing && !askCovers && canAdmit();
-  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageCopyReporterContext.Provider value={reportMessageCopyFailure}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} data-quote-target={canQuoteSelection && quoteComposer ? "true" : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
+  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} data-quote-target={canQuoteSelection && quoteComposer ? "true" : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       // The conversation of the Claude Code CLI the session continues: read when the window opens; another provider has none.
       conversation={ownedSession && !demoMode && session.providerConversation === true
@@ -9594,7 +9610,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
             asks={askActions} inputs={inputReviewer} permissions={permissionReviewer} /> : null} />
         </div>
       </>}
-  </div></MessageReaderContext.Provider></MessageCopyReporterContext.Provider></PaneObservingContext.Provider></BackgroundCallsContext.Provider></ClaudeCliEpochContext.Provider></ScriptRunActionsContext.Provider></SessionResumeContext.Provider></MarkdownLinkScopeContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider>;
+  </div></MessageReaderContext.Provider></PaneObservingContext.Provider></BackgroundCallsContext.Provider></ClaudeCliEpochContext.Provider></ScriptRunActionsContext.Provider></SessionResumeContext.Provider></MarkdownLinkScopeContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider>;
 }
 
 function DemoConversation({ session }: { session: WorkspaceSession }) {

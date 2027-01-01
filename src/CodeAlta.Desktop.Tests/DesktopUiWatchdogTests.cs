@@ -118,17 +118,39 @@ public sealed class DesktopUiWatchdogTests
     }
 
     [TestMethod]
+    public void Reports_MaskBeforeShorteningAndKeepTheWindowAndWholeCharacters()
+    {
+        const string secret = "fixture-not-a-real-credential";
+        var boot = new BootService("epoch") { Masker = new CodeAlta.Agent.Runtime.AgentSecretMasker(() => [secret]) };
+        var prefix = new string('x', BootService.ReportLength - secret.Length + 1);
+        Assert.AreEqual(prefix + "***", boot.ReportText(prefix + secret, "main"));
+        foreach (var window in new[] { "main", "window-2" })
+        {
+            var label = window == "main" ? "" : $"[{window}] ";
+            var before = new string('x', BootService.ReportLength - label.Length - BootService.TruncatedSuffix.Length - 1);
+            var text = boot.ReportText(before + "🟡" + new string('y', 80), window);
+            Assert.AreEqual(label + before + BootService.TruncatedSuffix, text);
+            var capture = new DesktopLogCapture();
+            capture.Append("t", "Error", BootService.PageLoggerName, text);
+            Assert.IsTrue(capture.Snapshot().Rows.Single().TextTruncated);
+        }
+    }
+
+    [TestMethod]
     public void TheReportsOfThePage_AreBounded_OneLine_AndLimitedPerMinute()
     {
         var clock = new Clock();
         var boot = new BootService("00000000-0000-0000-0000-000000000001") { Clock = clock };
-        Assert.AreEqual("invalid_request", boot.Report(new("error", "x")).Status);
-        Assert.AreEqual("invalid_request", boot.Report(new("warning", "")).Status);
-        Assert.AreEqual("ok", boot.Report(new("warning", "boot.status has not answered for 12 s\r\nforged line")).Status);
-        for (var index = 1; index < BootService.ReportsPerMinute; index++) Assert.AreEqual("ok", boot.Report(new("information", "x")).Status);
-        Assert.AreEqual("limited", boot.Report(new("information", "x")).Status);
+        Assert.AreEqual("invalid_request", boot.Report(new("fatal", "x"), "main").Status);
+        Assert.AreEqual("invalid_request", boot.Report(new("warning", ""), "main").Status);
+        Assert.AreEqual("ok", boot.Report(new("warning", "boot.status has not answered for 12 s\r\nforged line"), "main").Status);
+        for (var index = 1; index < BootService.ReportsPerMinute; index++) Assert.AreEqual("ok", boot.Report(new("information", "x"), "main").Status);
+        Assert.AreEqual("limited", boot.Report(new("information", "x"), "main").Status);
+        Assert.AreEqual("ok", boot.Report(new("error", "x"), "window-2").Status, "another window has its own");
         clock.Now += TimeSpan.FromMinutes(1);
-        Assert.AreEqual("ok", boot.Report(new("information", new string('x', 5000))).Status);
+        Assert.AreEqual("ok", boot.Report(new("information", new string('x', 5000)), "main").Status);
+        Assert.AreEqual("slow  forged line", boot.ReportText("slow\r\nforged line", "main"));
+        Assert.AreEqual("[window-2] slow", boot.ReportText("slow", "window-2"), "the log says which window it was");
     }
 
     private sealed class Clock : TimeProvider

@@ -22,13 +22,51 @@ internal sealed class DesktopLogCapture
     private long _sequence;
     private long _evictedThrough;
     private long _clearedThrough;
+    private long _lastError;
+    private long _seenThrough;
+
+    /// <summary>The same masker for incoming reports and the rows written by the log.</summary>
+    internal CodeAlta.Agent.Runtime.AgentSecretMasker? Masker { get; init; }
+
+    /// <summary>Occurs when <see cref="HasUnseenError"/> changes, on the thread that wrote or read the log.</summary>
+    internal event Action? UnseenErrorChanged;
+
+    /// <summary>Whether an error was written since the user last looked at the log: the window marks its settings with it.</summary>
+    internal bool HasUnseenError { get { lock (_gate) return _lastError > _seenThrough; } }
+
+    /// <summary>Acknowledge only what the window was given, never a later error.</summary>
+    internal void MarkSeen(string captureId, string boundary, string grant)
+    {
+        bool changed;
+        lock (_gate)
+        {
+            if (!TryBoundary(captureId, boundary, grant, out var end) || end <= _seenThrough) return;
+            changed = _lastError > _seenThrough && _lastError <= end;
+            _seenThrough = end;
+        }
+
+        if (changed) UnseenErrorChanged?.Invoke();
+    }
+
+    private bool TryBoundary(string captureId, string boundary, string grant, out long end)
+    {
+        if (!long.TryParse(boundary, NumberStyles.None, CultureInfo.InvariantCulture, out end)
+            || end <= 0 || boundary != end.ToString(CultureInfo.InvariantCulture) || captureId != CaptureId) return false;
+        foreach (var item in _grants)
+            if (item.Token == grant && item.Boundary == end) return true;
+        return false;
+    }
 
     internal void Append(string timestamp, string level, string logger, ReadOnlySpan<char> text)
     {
+        // The rolling file includes the marker. In the viewer it is translated with the other truncated rows.
+        var shortened = logger == Rpc.BootService.PageLoggerName && text.EndsWith(Rpc.BootService.TruncatedSuffix, StringComparison.Ordinal);
+        if (shortened) text = text[..^Rpc.BootService.TruncatedSuffix.Length];
         var length = Math.Min(text.Length, MaximumTextChars);
         if (length > 0 && length < text.Length && char.IsHighSurrogate(text[length - 1])) length--;
-        var line = new DesktopLogLine(Bound(timestamp, 48), Bound(level, 32), Bound(logger, 128), text[..length].ToString(), length < text.Length, LogFeatures.Of(logger));
+        var line = new DesktopLogLine(Bound(timestamp, 48), Bound(level, 32), Bound(logger, 128), text[..length].ToString(), shortened || length < text.Length, LogFeatures.Of(logger));
         var bytes = Size(line);
+        var changed = false;
         lock (_gate)
         {
             while (_rows.Count >= MaximumRows || _bytes + bytes > MaximumStoredBytes)
@@ -39,7 +77,14 @@ internal sealed class DesktopLogCapture
             }
             _rows.Enqueue((++_sequence, line));
             _bytes += bytes;
+            if (level is nameof(LogLevel.Error) or nameof(LogLevel.Fatal))
+            {
+                changed = _lastError <= _seenThrough;
+                _lastError = _sequence;
+            }
         }
+
+        if (changed) UnseenErrorChanged?.Invoke();
     }
 
     internal (DesktopLogLine[] Rows, long Omitted) Snapshot()
@@ -63,10 +108,7 @@ internal sealed class DesktopLogCapture
     {
         lock (_gate)
         {
-            if (!string.Equals(captureId, CaptureId, StringComparison.Ordinal) || confirmation != "CLEAR CAPTURED LOGS"
-                || !long.TryParse(boundary, NumberStyles.None, CultureInfo.InvariantCulture, out var end)
-                || end <= 0 || boundary != end.ToString(CultureInfo.InvariantCulture)
-                || !_grants.Any(item => item.Token == grant && item.Boundary == end)) return ("invalid_request", 0, 0);
+            if (confirmation != "CLEAR CAPTURED LOGS" || !TryBoundary(captureId, boundary, grant, out var end)) return ("invalid_request", 0, 0);
             if (end <= _clearedThrough || end > _sequence) return ("stale_snapshot", 0, 0);
             var coveredOmitted = Math.Max(0, Math.Min(_evictedThrough, end) - _clearedThrough);
             var removed = 0;
@@ -83,7 +125,7 @@ internal sealed class DesktopLogCapture
 
     private static int Size(DesktopLogLine line) => Encoding.UTF8.GetByteCount(line.Text) + Encoding.UTF8.GetByteCount(line.Logger)
         + Encoding.UTF8.GetByteCount(line.Timestamp) + Encoding.UTF8.GetByteCount(line.Level) + line.Feature.Length + 64;
-    private static string Bound(string text, int maximum)
+    internal static string Bound(string text, int maximum)
     {
         var length = Math.Min(text.Length, maximum);
         if (length > 0 && length < text.Length && char.IsHighSurrogate(text[length - 1])) length--;
@@ -97,13 +139,10 @@ internal sealed record DesktopLogLine(string Timestamp, string Level, string Log
 
 internal sealed class DesktopCaptureLogWriter(DesktopLogCapture capture) : LogWriter
 {
-    // Masks the secrets of the machine in the rows; null masks nothing.
-    public CodeAlta.Agent.Runtime.AgentSecretMasker? Masker { get; init; }
-
     protected override void Log(LogMessage message)
     {
         // The exception follows the message on the same row, as in the terminal log view.
         var text = message.Exception is { } exception ? $"{message.Text} | {exception}" : message.Text.ToString();
-        capture.Append(message.Timestamp.ToString("O"), message.Level.ToString(), message.Logger.Name, Masker?.MaskText(text) ?? text);
+        capture.Append(message.Timestamp.ToString("O"), message.Level.ToString(), message.Logger.Name, capture.Masker?.MaskText(text) ?? text);
     }
 }

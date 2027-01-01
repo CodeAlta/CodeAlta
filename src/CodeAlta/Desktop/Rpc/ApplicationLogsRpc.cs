@@ -62,6 +62,23 @@ internal sealed class ApplicationLogsService
         catch (Exception) { return new("read_failed", [], "0", 0); }
     }
 
+    /// <summary>Tells whether the log has an error the user has not looked at; the shell says when it changes (<c>log-errors</c>).</summary>
+    [NeoRpcMethod("errors")]
+    public ApplicationLogsErrors Errors(ApplicationLogsRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return new(_capture?.HasUnseenError == true);
+    }
+
+    /// <summary>The window presented this snapshot while in the foreground.</summary>
+    [NeoRpcMethod("seen")]
+    public ApplicationLogsErrors Seen(ApplicationLogsSeenRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _capture?.MarkSeen(request.CaptureId, request.Boundary, request.Grant);
+        return new(_capture?.HasUnseenError == true);
+    }
+
     [NeoRpcMethod("clear")]
     public ApplicationLogsClearResponse Clear(ApplicationLogsClearRequest request)
     {
@@ -164,12 +181,16 @@ internal sealed class ApplicationLogsService
 }
 
 internal sealed record ApplicationLogsRequest;
+
+/// <summary>Whether an error was written to the log since the user last looked at it.</summary>
+internal sealed record ApplicationLogsErrors(bool Unseen);
 internal sealed record ApplicationLogsResponse(string Status, IReadOnlyList<DesktopLogLine> Rows, string CaptureOmitted, int ReadOmitted)
 {
     public string? CaptureId { get; init; }
     public string Boundary { get; init; } = "0";
     public string Grant { get; init; } = "";
 }
+internal sealed record ApplicationLogsSeenRequest(string CaptureId, string Boundary, string Grant);
 internal sealed record ApplicationLogsClearRequest(string CaptureId, string Boundary, string Grant, string Confirmation);
 internal sealed record ApplicationLogsClearResponse(string Status, string? CaptureId, string Boundary, int ClearedRows, string CoveredOmitted);
 

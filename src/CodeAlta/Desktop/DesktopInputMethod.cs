@@ -78,7 +78,7 @@ internal static class DesktopInputMethod
             if (display == 0 || settings == 0) return;
             var wayland = g_type_from_name("GdkWaylandDisplay"); // 0 for a GTK built without it.
             var facts = new Facts(wayland != 0 && g_type_check_instance_is_a(display, wayland) != 0,
-                new Version((int)gtk_get_major_version(), (int)gtk_get_minor_version()),
+                DesktopGtk.Version ?? new Version(),
                 Environment.GetEnvironmentVariable("GTK_IM_MODULE"), ReadSetting(settings),
                 Environment.GetEnvironmentVariable("XMODIFIERS"), Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP"));
             if (!ComposesInGtk(facts, static () => RunningPrograms("/proc"))) return;
@@ -168,19 +168,12 @@ internal static class DesktopInputMethod
         public ulong Second;
     }
 
-    private const string GtkLibrary = "libgtk-4.so.1";
     private const string GObjectLibrary = "libgobject-2.0.so.0";
 
-    [DllImport(GtkLibrary)]
-    private static extern uint gtk_get_major_version();
-
-    [DllImport(GtkLibrary)]
-    private static extern uint gtk_get_minor_version();
-
-    [DllImport(GtkLibrary)]
+    [DllImport(DesktopGtk.GtkLibrary)]
     private static extern nint gdk_display_get_default();
 
-    [DllImport(GtkLibrary)]
+    [DllImport(DesktopGtk.GtkLibrary)]
     private static extern nint gtk_settings_get_default();
 
     [DllImport(GObjectLibrary)]

@@ -19,8 +19,8 @@ export function ToolStateTag({ state }: { state: ToolState }) {
   </Tag>;
 }
 
-/** Copies a text; the icon confirms it for a moment. */
-export function CopyButton({ text, label }: { text: string; label: string }) {
+/** Copies a text; the icon confirms it for a moment. It is disabled while there is no text to copy yet. */
+export function CopyButton({ text, label }: { text: string | null; label: string }) {
   const { t } = useShellLanguage();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -29,8 +29,8 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
     return () => clearTimeout(timer);
   }, [copied]);
   return <Button variant="minimal" size="small" className="tool-copy" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />}
-    aria-label={label} title={copied ? t("Copied") : label}
-    onClick={() => void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => { /* Nothing is copied. */ })} />;
+    aria-label={label} title={copied ? t("Copied") : label} disabled={text === null}
+    onClick={() => text !== null && void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => { /* Nothing is copied. */ })} />;
 }
 
 /** The command a call runs, as it is typed at a prompt. */

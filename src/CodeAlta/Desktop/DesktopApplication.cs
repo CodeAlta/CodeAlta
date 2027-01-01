@@ -566,6 +566,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public DesktopKeepAwake? KeepAwake;
         public DesktopExitSignals? ExitSignals;
         public DesktopUiWatchdog? UiWatchdog;
+        public DesktopSystemInfo? SystemInfo;
         public IDisposable? FileDropsLifetime;
         public IAsyncDisposable? EnvironmentLifetime, RpcLifetime, ViewLifetime, BindingLifetime, ChromeLifetime, InstanceLifetime;
         public IAsyncDisposable? UiLifetime;
@@ -1204,7 +1205,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             DiagnosticSink = new DesktopRpcDiagnostics(), ErrorMappers = [new DesktopRpcExceptionLog()], InvocationTimeout = DesktopRpcDiagnostics.InvocationTimeout,
         }));
         state.Chrome.AddHandlers(recoveryBuilder);
-        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ScenesDisabled = options.NoScenes });
+        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { Masker = logCapture?.Masker, RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ScenesDisabled = options.NoScenes });
         recoveryBuilder.AddStartupConfigService(new StartupConfigService(state.ConfigRecovery)
         {
             Continue = () => repaired.TrySetResult(), Exit = () => state.Shell.RequestExit(confirmed: true),
@@ -1299,6 +1300,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // system while the application is in the background, a notice in the window otherwise.
         var notices = state.Notices = new DesktopNotices(alertSurface, state.PluginUi.ShowNotice);
         state.PluginUi.Notices = notices;
+        // An error of the log marks Settings in the window.
+        if (logCapture is not null) logCapture.UnseenErrorChanged += shell.NotifyLogErrors;
         // A use of a secret that asks before use waits for the user while the application is in the background: a notification,
         // which brings the window and its prompt back.
         // The prompt of the page reads them again at each change.
@@ -1363,6 +1366,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             try { await modelServers.StartAsync(CancellationToken.None).ConfigureAwait(false); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException) { }
         });
+        // What a report of a problem needs to know of this computer: in the log of each start, and on Settings → About.
+        var runtime = state.Environment.RuntimeInfo;
+        var systemInfo = state.SystemInfo = new DesktopSystemInfo(localModelHost is null ? new CodeAlta.ModelServers.Hardware.HardwareProbe().ProbeAsync : localModelHost.GetHardwareAsync)
+        {
+            WebView = DesktopSystemInfo.DescribeWebView(runtime.BackendName, DesktopGtk.WebKitVersion?.ToString() ?? runtime.BrowserVersion), Displays = windows.DisplaysAsync,
+            Plugins = () => host.PluginRuntime.ActivePlugins.OrderBy(static plugin => plugin.Origin == PluginOrigin.BuiltIn).Select(static plugin =>
+                $"{plugin.Descriptor.DisplayName ?? plugin.Descriptor.RuntimeKey}{(plugin.Origin == PluginOrigin.BuiltIn ? "" : $" {plugin.Descriptor.Version ?? "(no version)"}")}"),
+        };
+        _ = systemInfo.LogAsync();
         // The bookmarks of the sessions of this instance, in its database. A bookmarked session is kept by the
         // retention of sessions, which deletes nothing before the bookmarks were read.
         var bookmarks = state.Bookmarks = new CodeAlta.Catalog.Bookmarks.BookmarkService(host.ApplicationDatabase,
@@ -1784,6 +1796,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ScenesDisabled = options.NoScenes,
             ScenesDisabledProvider = () => state.SceneStore?.ScenesDisabled ?? options.NoScenes,
             ScenesConfiguredProvider = () => state.SceneStore?.HasConfiguredScenes() ?? false,
+            SystemInfo = state.SystemInfo, Masker = logCapture?.Masker,
         });
         builder.AddDesktopShellService(new DesktopShellService(shell)
         {

@@ -20,6 +20,9 @@ public static class LogFeatures
     /// <summary>The application itself: startup, windows, storage, and every logger no other feature names.</summary>
     public const string System = "system";
 
+    /// <summary>The page of the window: its errors, what it writes to its console, whether it draws, and the processes that run it.</summary>
+    public const string Interface = "interface";
+
     /// <summary>The model providers: their sign-in, their models and their protocols.</summary>
     public const string Providers = "providers";
 
@@ -54,6 +57,7 @@ public static class LogFeatures
     public static ImmutableArray<LogFeature> All { get; } =
     [
         new(System, "System", ["CodeAlta"]),
+        new(Interface, "Interface", ["CodeAlta.Desktop.Page"]),
         new(Providers, "Providers", ["CodeAlta.Agent", "CodeAlta.Provider", "CodeAlta.ProviderSelection", "CodeAlta.ProviderDefaults",
             "CodeAlta.ModelCatalog", "CodeAlta.App.ModelProviderInitialization", "CodeAlta.ClaudeCode", "CodeAlta.RawApi", "acp"]),
         new(Sessions, "Sessions", ["CodeAlta.Agent.Runtime", "CodeAlta.AgentSessionConnection", "CodeAlta.Sessions", "CodeAlta.ExternalSessions",

@@ -11,7 +11,7 @@ Use `Ctrl+G Ctrl+L` or `/logs`. Logs are the first place to look for provider, c
 - CodeAlta Desktop: `CodeAlta/desktop/logs` in the local application data folder, such as `%LOCALAPPDATA%\CodeAlta\desktop\logs` on Windows;
 - CodeAlta TUI: `~/.alta/logs/`.
 
-In CodeAlta Desktop, filter the logs by feature, and set **Log levels** to **Debug** for the feature that fails to see more of it: see [Logs and recovery](workspace/settings.md#logs-and-recovery).
+In CodeAlta Desktop, filter the logs by feature, and set **Log levels** to **Debug** for the feature that fails to see more of it: see [Logs and recovery](workspace/settings.md#logs-and-recovery). For a bug report, also copy the details of [About](workspace/readme.md#about-and-updates).
 
 ## An issue tracker shows an error
 
@@ -59,6 +59,12 @@ The window of CodeAlta Desktop waits for every answer of CodeAlta, so a very bus
 - **Closing**: while CodeAlta exits, the window says what it waits for. After ten seconds, **Force exit** ends CodeAlta at once, as the task manager would.
 
 The log records what the window waited for and for how long, and each step of the exit: attach it to a report.
+
+### The window stops drawing
+
+The window looks frozen, but CodeAlta still runs and sessions go on. Resizing the window often brings it back.
+
+CodeAlta Desktop notices it when you click, type or scroll: the log has an error that says for how long nothing was drawn and what you did before, and a [red dot](workspace/settings.md#logs-and-recovery) marks the settings. Frames that come late are one warning a minute, which says whether the window itself was busy. Add the log and the details of [About](workspace/readme.md#about-and-updates) to your report.
 
 ## Invalid `config.toml`
 

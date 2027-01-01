@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { Actions, DockLocation, Layout, TabNode, TabSetNode, type Action, type Model } from "flexlayout-react";
+import { flushSync } from "react-dom";
+import { Actions, DockLocation, Layout, TabNode, TabSetNode, type Action, type ILayoutApi, type Model } from "flexlayout-react";
 import { Button } from "@blueprintjs/core";
 import { AppIcon } from "./AppIcon";
 import { SessionTabMenu, type SessionMenuEntry } from "./SessionTabMenu";
@@ -49,7 +50,9 @@ export function titleBarPlace(box: Edges, bounds: Edges, brandRight: number | nu
   return { top, start: start && !crowded, end: end && !crowded, crowded };
 }
 
+/** Marks the tab bars of the dock that are the title bar of the window, and tells whether the height of a bar changed with its marks. */
 function markTitleBars(host: HTMLElement) {
+  let resized = false;
   const bounds = host.getBoundingClientRect();
   const shell = host.closest(".workspace-shell");
   const over = (element: Element | null | undefined) => {
@@ -79,11 +82,14 @@ function markTitleBars(host: HTMLElement) {
     // determine the edges; otherwise the end marker repeatedly removes and reapplies its own padding.
     const box = (bar.closest(".flexlayout__tabset") ?? bar).getBoundingClientRect();
     const place = titleBarPlace(box, bounds, brand ? brand.right : null, actionsLeft);
+    // A bar on the title row is as high as that row, a crowded one a row higher; the other marks only leave room beside the tabs.
+    resized ||= bar.hasAttribute("data-neoastra-drag-region") !== place.top || bar.hasAttribute("data-titlebar-crowded") !== place.crowded;
     bar.toggleAttribute("data-neoastra-drag-region", place.top);
     bar.toggleAttribute("data-titlebar-start", place.start);
     bar.toggleAttribute("data-titlebar-end", place.end);
     bar.toggleAttribute("data-titlebar-crowded", place.crowded);
   });
+  return resized;
 }
 
 export function SessionTabLabel({ label, path, dirty: shown, drafts, sessionId = null, channel = null }: {
@@ -239,6 +245,7 @@ export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, r
   // The tab bars along the top edge of the dock are the window's title bar: their empty space moves the
   // window, and the first and last one leave room for the application mark and the window controls.
   const markTitleBar = useRef(() => { });
+  const dock = useRef<ILayoutApi>(null);
   // FlexLayout mounts its tab bars after our layout effect. Mark them in the commit that inserts their
   // toolbar, before its geometry observer measures them: a later 34 -> title-bar-height change makes
   // that observer resize an ancestor panel during descendant delivery, leaving a skipped notification.
@@ -258,11 +265,14 @@ export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, r
     let frame = 0;
     const mark = () => {
       frame = 0;
-      markTitleBars(host);
+      // The dock places the panel of a pane under its bar from a measure. Left to its resize observer, which a bar of
+      // another height calls, it would resize what is observed inside the panel too late for this frame: the browser
+      // reports that as an error ("ResizeObserver loop"). Rendered again now, it measures and places in the same step.
+      if (markTitleBars(host)) flushSync(() => dock.current?.redraw());
     };
     const schedule = () => { frame ||= requestAnimationFrame(mark); };
     markTitleBar.current = schedule;
-    mark();
+    markTitleBars(host);
     const resized = new ResizeObserver(schedule);
     resized.observe(host);
     // What lies over the title row beside the tabs changes their room without resizing the dock: a button of a plugin
@@ -537,7 +547,7 @@ export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, r
       event.preventDefault(); event.stopPropagation();
     }
   }}>
-    <div className="session-dock"><Layout model={model} supportsPopout={false} invalidateTabContentOnParentRender={true}
+    <div className="session-dock"><Layout ref={dock} model={model} supportsPopout={false} invalidateTabContentOnParentRender={true}
       keyMap={{ closeTab: undefined, renameTab: undefined, focusTabToggle: undefined,
         focusNextTabset: undefined, focusPreviousTabset: undefined, closeOverlayBorder: undefined }}
       onAction={action => dispatch(action)} onModelChange={(_model, action) => changed(action)}

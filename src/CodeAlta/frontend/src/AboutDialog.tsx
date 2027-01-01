@@ -1,10 +1,11 @@
 import { Switch } from "@blueprintjs/core";
-import type { AppRuntimeResponse, AppUpdateResponse } from "#neoastra";
+import type { AppUpdateResponse, BootSystemInfo } from "#neoastra";
 import { CopyButton } from "./ToolCallChrome";
 import { availableUpdate, UpdateNotice, updateStatus, type UpdateInstallView } from "./UpdateNotice";
 import type { BootStatus } from "#neoastra";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
+import { settingText } from "./settings/settingsCatalog";
 
 function recordedText(value: unknown, maxLength: number): string | null {
   return typeof value === "string" && value.length <= maxLength && value.trim().length > 0 &&
@@ -25,27 +26,20 @@ export function aboutFacts(status: BootStatus | undefined, bootError: boolean, d
       : status.hostAvailable && recordedText(status.hostEpoch, 256) ? "Desktop app" : "Catalog only" };
 }
 
-/** The .NET the host runs on, as it said it: the runtime, where that runtime is, the .NET installation it belongs to, and the program. */
-export type AboutRuntime = Pick<AppRuntimeResponse, "version" | "fullVersion" | "directory" | "dotnetRoot" | "executable">;
-
 // The longest path a system gives (the long paths of Windows): a path is never left out for its length.
 const longestPath = 32_768;
 
 /**
- * The rows of the About page that say which .NET the application runs with: the answer to "which of my .NET
- * installations did it pick". Only what the host said is listed, as it said it; the version is the one the runtime
- * names itself with, which says a preview.
+ * The same validated rows feed the display and the clipboard. Only the display translates the English labels.
+ * The version of CodeAlta has a row of its own.
  */
-export function runtimeFacts(runtime: AboutRuntime | null | undefined): readonly (readonly [MessageKey, string])[] {
-  if (!runtime) return [];
-  const rows: readonly (readonly [MessageKey, string | null])[] = [[".NET runtime", recordedText(runtime.fullVersion, 128) ?? recordedText(runtime.version, 64)],
-    ["Runtime folder", recordedText(runtime.directory, longestPath)], [".NET installation", recordedText(runtime.dotnetRoot, longestPath)],
-    ["Executable", recordedText(runtime.executable, longestPath)]];
-  return rows.filter((row): row is readonly [MessageKey, string] => row[1] !== null);
+export function systemFacts(system: BootSystemInfo | null | undefined): readonly (readonly [string, string])[] {
+  return (system?.facts ?? []).filter(fact => fact.label !== "CodeAlta" && recordedText(fact.label, 128) !== null && recordedText(fact.value, longestPath) !== null)
+    .map(fact => [fact.label, fact.value]);
 }
 
-/** The About page of Settings: product, version and build of the running app, and the .NET it runs with. */
-export function AboutSettings({ status, bootError, demo, logo, update, updateInstall, runtime, onOpenReleaseNotes, onInstallUpdate, onCancelInstallUpdate, onRestartUpdate, hideReleaseNotes, onHideReleaseNotes }: {
+/** The About page of Settings: product, version and build of the running app, the .NET it runs with, and the computer it runs on. */
+export function AboutSettings({ status, bootError, demo, logo, update, updateInstall, onOpenReleaseNotes, onInstallUpdate, onCancelInstallUpdate, onRestartUpdate, hideReleaseNotes, onHideReleaseNotes, system }: {
   status: BootStatus | undefined; bootError: boolean; demo: boolean; logo?: string;
   /** The result of this run's update check: undefined where there is none to make, null while it runs. */
   update?: AppUpdateResponse | null;
@@ -53,30 +47,28 @@ export function AboutSettings({ status, bootError, demo, logo, update, updateIns
   updateInstall?: UpdateInstallView | null;
   onOpenReleaseNotes?: () => void; onInstallUpdate?: () => void; onCancelInstallUpdate?: () => void; onRestartUpdate?: () => void;
   hideReleaseNotes?: boolean; onHideReleaseNotes?: (hide: boolean) => void;
-  /** What the host said of the .NET it runs on; nothing where there is no host, or before it answered. */
-  runtime?: AboutRuntime | null;
+  /** What the host said of its .NET and of the computer; undefined where there is no host, null until it answered. */
+  system?: BootSystemInfo | null;
 }) {
   const { t, locale } = useShellLanguage();
   const about = aboutFacts(status, bootError, demo);
   const updates = update === undefined ? null : updateStatus(update);
   const available = availableUpdate(update);
   const product = about.product ?? "CodeAlta", version = about.version ?? t("Development build");
-  const dotnet = runtimeFacts(runtime);
-  // The rows as text, for a bug report: what the page shows, one fact a line.
-  const details = [product, `${t("Version")}: ${version}`, ...(about.build ? [`${t("Build metadata")}: ${about.build}`] : []), `${t("Mode")}: ${t(about.mode)}`,
-    ...dotnet.map(([label, value]) => `${t(label)}: ${value}`)].join("\n");
+  const facts = systemFacts(system);
+  const details = facts.length ? [`${product}: ${version}`, ...facts.map(([label, value]) => `${label}: ${value}`)].join("\n") : `${product} ${version}`;
   return <main className="configuration-page settings-editor about-settings" aria-label={t("About")}>
     <header className="page-heading"><span className="eyebrow">{t("Diagnostics")}</span><h1>{t("About")}</h1></header>
     <section className="about-settings-card">
       {logo && <img className="about-settings-mark" src={logo} alt="" draggable={false} />}
       <div><strong>{product}</strong><span>{version}</span></div>
-      <CopyButton text={details} label={t("Copy the details")} />
+      <CopyButton text={system === null ? null : details} label={t("Copy the details")} />
     </section>
     <dl className="about-settings-facts" aria-label={t("Running host build information")}>
       <div><dt>{t("Version")}</dt><dd>{version}</dd></div>
       {about.build && <div><dt>{t("Build metadata")}</dt><dd>{about.build}</dd></div>}
       <div><dt>{t("Mode")}</dt><dd>{t(about.mode)}</dd></div>
-      {dotnet.map(([label, value]) => <div key={label} data-runtime-fact=""><dt>{t(label)}</dt><dd>{value}</dd></div>)}
+      {facts.map(([label, value]) => <div key={label} data-system-fact=""><dt>{settingText(locale, label, true)}</dt><dd>{value}</dd></div>)}
       {updates && <div data-setting="about.updates"><dt>{t("Updates")}</dt><dd>{t(updates.key, updates.parameters)}
         {available && <UpdateNotice update={available} locale={locale} title={false} install={updateInstall}
           onOpenReleaseNotes={() => onOpenReleaseNotes?.()} onInstall={onInstallUpdate}

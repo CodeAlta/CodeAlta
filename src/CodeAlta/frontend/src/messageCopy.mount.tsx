@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { TimelineMessage, MessageCopyReporterContext } from "./TimelineMessage";
+import { TimelineMessage } from "./TimelineMessage";
 import { buildTimelineItems, type HistoryEntry } from "./timeline";
 import { createMessageReader, MessageReaderContext } from "./wholeMessage";
 import type { MessageTextResponse } from "#neoastra";
@@ -10,6 +10,8 @@ import type { MessageTextResponse } from "#neoastra";
 const root = createRoot(document.getElementById("root")!);
 const full = "# Whole message\n\n" + "A line of Markdown.\n".repeat(150) + "THE HIDDEN END";
 const state = { copies: [] as string[], reports: [] as string[], reads: 0, mode: "ok", opened: 0 };
+// What a failed copy writes to the console, which the window sends to its log.
+console.warn = (message: string) => { state.reports.push(/^Message copy failed: (\w+)\.$/.exec(message)?.[1] ?? message); };
 let release = () => {}, session = "one";
 let entry: HistoryEntry = { offset: "42", eventType: "contentCompleted", kind: "Assistant", phase: null,
   sessionId: session, providerId: "provider", runId: "run", contentId: "body", activityId: null,
@@ -44,9 +46,9 @@ Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
   },
 } });
 function render() {
-  flushSync(() => root.render(<StrictMode><MessageCopyReporterContext.Provider value={reason => { state.reports.push(reason); }}>
+  flushSync(() => root.render(<StrictMode>
     <MessageReaderContext.Provider value={read}><div className="ide-shell"><TimelineMessage item={buildTimelineItems([entry])[0]} /></div></MessageReaderContext.Provider>
-  </MessageCopyReporterContext.Provider></StrictMode>));
+  </StrictMode>));
 }
 Object.assign(window, { messageCopyFixture: {
   state, full, mode(value: string) { state.mode = value; }, release() { release(); },

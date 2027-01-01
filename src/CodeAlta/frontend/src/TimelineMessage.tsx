@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ReviewPromptCard } from "./review/ReviewPromptCard";
 import { reviewPromptSummary } from "./review/reviewPrompt";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
@@ -51,8 +51,6 @@ const commandPreviewLength = 80;
 
 /** The host-owned opener of the links of a message: the one of every Markdown of the window. A detached fixture has none. */
 export const MessageLinksContext = MarkdownLinksContext;
-/** Reports only a known diagnostic code to the local application's log, even for a remote session. */
-export const MessageCopyReporterContext = createContext<((reason: MessageCopyFailure) => void) | null>(null);
 
 // Display-only command identity, never a command parser or execution target.
 export function commandPreview(source: string): string {
@@ -142,7 +140,6 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
   const [copyFailure, setCopyFailure] = useState<MessageCopyFailure | null>(null);
   const copyFailureId = useId();
   const readMessage = useContext(MessageReaderContext);
-  const reportCopyFailure = useContext(MessageCopyReporterContext);
   const canCopy = !!item.copyMarkdown || !!item.textShortened;
   const [details, setDetails] = useState<{ item: TimelineItem; origin: HTMLButtonElement; current?: () => boolean } | null>(null);
   const latestItem = useRef(item); latestItem.current = item;
@@ -234,8 +231,8 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
     if (result !== "copied") {
       setCopyState("failed");
       setCopyFailure(result);
-      // No source, exception message or stack enters either log. Reporting cannot turn a handled copy failure into a rejection.
-      try { reportCopyFailure?.(result); } catch { console.warn("Message copy failed:", result); }
+      // The console goes to the log: only the code of the failure is in it, no text of the message and no exception.
+      console.warn(`Message copy failed: ${result}.`);
       return;
     }
     setCopyState("copied");

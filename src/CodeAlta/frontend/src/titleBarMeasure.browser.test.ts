@@ -52,6 +52,10 @@ test("the tab bars are marked when a pane is inserted and when their room change
     await evaluate(frames);
     assert.equal(await evaluate(`window.dockMeasures`), 0, "renders of the tab strip that change no pane measure nothing");
 
+    // A bar that goes below the title row is higher, and the panel under it is placed in the same frame: placed by the
+    // resize observer of the dock instead, it resizes what the page observes in it, which the browser reports as an error.
+    await evaluate(`(() => { window.pageErrors = []; addEventListener('error', event => window.pageErrors.push(event.message)); })()`);
+
     // The buttons of plugins give the window actions their width, as PluginButtons does: when they take most of the pane
     // under them, its tabs go below the title row, and come back when the buttons are gone. Neither resizes the dock.
     assert.deepEqual(await evaluate(crowded), [false, false]);
@@ -61,6 +65,8 @@ test("the tab bars are marked when a pane is inserted and when their room change
     await until(`JSON.stringify(${crowded}) === '[false,true]'`, "the tabs of the pane under the wider window actions go below the title row");
     await evaluate(`${shell}.style.removeProperty('--plugin-buttons-width')`);
     await until(`JSON.stringify(${crowded}) === '[false,false]'`, "the tabs are back in the title row");
+    await evaluate(frames);
+    assert.deepEqual(await evaluate(`window.pageErrors`), []);
     assert.deepEqual(exceptions, []);
   });
 });

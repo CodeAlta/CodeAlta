@@ -70,7 +70,8 @@ const bootStatus: BootStatus = {
 };
 
 export const neoRpcContractHash = "demo";
-export const boot = Object.freeze({ status: async () => bootStatus, appearance: async () => ({ status: "ok" }), report: async () => ({ status: "ok" }) });
+export const boot = Object.freeze({ status: async () => bootStatus, appearance: async () => ({ status: "ok" }), report: async () => ({ status: "ok" }),
+  systemInfo: async () => ({ status: "unavailable", facts: [] }) });
 export const configuration = Object.freeze({ snapshot: async (): Promise<ConfigurationSnapshot> => ({
   providerRuntimeAvailable: true,
   pluginRuntimeAvailable: true,
@@ -157,7 +158,7 @@ export const appUpdate = Object.freeze({
   check: async () => ({ status: "unavailable", packageId: "CodeAlta", currentVersion: "demo", latestVersion: null, command: null, releaseNotes: null, canInstall: false, installed: null }),
   openReleaseNotes: async () => ({ status: "unavailable" }), install: async () => ({ status: "unavailable" }), restart: async () => ({ status: "unavailable" }), cancelInstallation: async () => ({ status: "unavailable" }),
   watch: async () => (async function* () { })(),
-  runtimeStatus: async () => ({ status: "current", version: "demo", minimumVersion: "demo", fullVersion: null, directory: null, dotnetRoot: null, executable: null }), openRuntimeDownload: async () => ({ status: "unavailable" }),
+  runtimeStatus: async () => ({ status: "current", version: "demo", minimumVersion: "demo" }), openRuntimeDownload: async () => ({ status: "unavailable" }),
 });
 export const desktopShell = Object.freeze({
   preferences: async () => ({ status: "unavailable", onClose: "ask", canKeepRunning: false, platform: "windows", entryAdded: false }),
@@ -345,6 +346,7 @@ export const colorSchemes = Object.freeze({
 });
 // The demo has no host process to log anything.
 export const applicationLogs = Object.freeze({
+  errors: async () => ({ unseen: false }), seen: async () => ({ unseen: false }),
   read: async () => ({ status: "unavailable", rows: [], captureOmitted: "0", readOmitted: 0, captureId: null, boundary: "0", grant: "" }),
   clear: async () => ({ status: "unavailable", captureId: null, clearedRows: 0, coveredOmitted: "0", boundary: "0" }),
   levels: async () => ({ status: "unavailable", level: "info", features: [], levels: [], editable: false }),

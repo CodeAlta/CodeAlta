@@ -215,7 +215,7 @@ export const diskUsage = { last: async () => ({ status: "unavailable", measureme
 export const boot = { status: async () => ({ state: owned() ? "owned" : "catalog", hostAvailable: owned(),
   hostEpoch: owned() ? epoch : null, commandReviewEnabled: localStorage.getItem("permissionFixtureEnabled") === "true",
   ownedUserInputEnabled: localStorage.getItem("inputFixtureEnabled") === "true", developerMode: false, productName: "CodeAlta", version: "development" }),
-  appearance: async () => ({ status: "ok" }) };
+  appearance: async () => ({ status: "ok" }), systemInfo: async () => ({ status: "unavailable", facts: [] }) };
 export const workspace = { snapshot: async () => {
   snapshotCalls.push({});
   if (localStorage.getItem("creationFixtureHoldSnapshot") === "true")
