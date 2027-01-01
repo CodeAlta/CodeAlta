@@ -808,6 +808,25 @@ internal sealed class DesktopShell
         return true;
     }
 
+    /// <summary>The user's setting: whether the GPU draws the windows on Linux (<c>auto</c>, <c>on</c> or <c>off</c>).</summary>
+    internal string GpuRendering { get { lock (_gate) return _preferences.GpuRendering; } }
+
+    /// <summary>Changes that setting and keeps it for the next start.</summary>
+    /// <param name="value"><c>auto</c>, <c>on</c> or <c>off</c>.</param>
+    /// <returns>True when <paramref name="value"/> is one of them.</returns>
+    internal bool SetGpuRendering(string? value)
+    {
+        if (!DesktopGpuRendering.IsMode(value)) return false;
+        DesktopPreferences? preferences = null;
+        lock (_gate)
+        {
+            if (_preferences.GpuRendering != value) preferences = _preferences = _preferences with { GpuRendering = value! };
+        }
+
+        if (preferences is not null) _writer.Write();
+        return true;
+    }
+
     /// <summary>The user's setting: the editor folders and files are opened in beside the code editor of CodeAlta.</summary>
     internal ExternalEditorChoice ExternalEditor { get { lock (_gate) return _preferences.ExternalEditor; } }
 

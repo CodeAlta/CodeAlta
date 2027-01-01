@@ -13,7 +13,7 @@ import type { SettingEntry } from "./settings/settingsCatalog";
 import type { SettingValueSource } from "./settings/settingValues";
 
 /** Window behavior preferences; their existing stores and shell callbacks remain owned by the window. */
-export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, promptPopupDelay, externalEditor, terminalShell, instance }: {
+export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, promptPopupDelay, externalEditor, terminalShell, gpuRendering, instance }: {
   /** Whether the sessions that had Remote Control on have it turned on again when CodeAlta starts. */
   remoteControl?: { reconnect: boolean; set: (value: boolean) => void } | null;
   /** What closing the window does; absent where the application cannot stay anywhere without it. */
@@ -30,6 +30,8 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
   externalEditor?: { api: ExternalEditorSettingsApi; onChanged?: (reply: ExternalEditorsResponse) => void } | null;
   /** The default shell for new terminals, also chosen in a terminal's options. */
   terminalShell?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
+  /** Whether the GPU draws the windows, from the next start; absent where the system gives no choice. */
+  gpuRendering?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
   /** The id of this instance (`instance.id`), read and changed through the settings of the host; absent where the window has no host to ask. */
   instance?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
 }) {
@@ -90,6 +92,14 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
             disabled={!!deepLinks.blockedByPolicy}
             onChange={event => deepLinks.set(event.currentTarget.checked)} />
         </Field>}
+      </Card>}
+      {gpuRendering && <Card className="appearance-settings" aria-labelledby="settings-graphics-title">
+        <h2 id="settings-graphics-title">{t("Graphics")}</h2>
+        <Field setting="general.gpu_rendering" label={t("GPU rendering")}
+          notice={<><p className="settings-field-help">{t("Automatic turns it off only where the window is known to freeze with it. If the window freezes after you turn it on, end CodeAlta and start it with alta --no-gpu.")}</p>
+            <p className="settings-field-help">{t("Applies at next startup")}</p></>}>
+          <SettingControl {...gpuRendering} label={t("GPU rendering")} />
+        </Field>
       </Card>}
       {turnAlerts && <Card className="appearance-settings" aria-labelledby="settings-notifications-title">
         <h2 id="settings-notifications-title">{t("Notifications")}</h2>

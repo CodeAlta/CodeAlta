@@ -60,6 +60,18 @@ The window of CodeAlta Desktop waits for every answer of CodeAlta, so a very bus
 
 The log records what the window waited for and for how long, and each step of the exit: attach it to a report.
 
+### The window stutters or freezes (Linux)
+
+On KDE Plasma with Wayland, WebKitGTK 2.54 can freeze the window when it draws with the GPU, so CodeAlta turns the GPU off there. Scrolling and animations can then stutter. To draw with the GPU, set **Settings > General > GPU rendering** to **On** and start CodeAlta again.
+
+If the window then freezes:
+
+1. Exit CodeAlta with `alta --exit`. If it does not exit, end the `alta` process.
+2. Start it with `alta --no-gpu`, which turns the GPU off for that start, whatever the setting says.
+3. Set **GPU rendering** back to **Automatic** or **Off**.
+
+A `WEBKIT_DISABLE_DMABUF_RENDERER` variable in your environment wins over the setting. The log has a line that starts with `GPU rendering:` and says what decided.
+
 ## Invalid `config.toml`
 
 CodeAlta checks `~/.alta/config.toml` before it creates providers or sessions. When the file is invalid at startup, a recovery editor opens with the error marked; `Ctrl+S` saves and continues once the file is valid, `Ctrl+Q` exits.

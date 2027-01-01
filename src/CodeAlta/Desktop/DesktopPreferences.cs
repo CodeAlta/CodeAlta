@@ -110,6 +110,9 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
     /// <summary>Global prompt composer surface opacity override (45–100) used when <see cref="SceneCustomOpacity"/> is true.</summary>
     internal int ScenePromptOpacity { get; init; } = CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkPromptOpacity;
 
+    /// <summary>Whether the GPU draws the windows on Linux: <c>auto</c>, <c>on</c> or <c>off</c> (see <see cref="DesktopGpuRendering"/>). Read at the start.</summary>
+    internal string GpuRendering { get; init; } = DesktopGpuRendering.Automatic;
+
     /// <summary>The shortest delay before a prompt trigger character opens its popup, in milliseconds (immediate).</summary>
     internal const int MinimumPromptPopupDelay = 0;
 
@@ -239,13 +242,14 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
             var promptPopupDelay = root.TryGetProperty("promptPopupDelay", out var delayEl) && delayEl.ValueKind == JsonValueKind.Number
                 && delayEl.TryGetInt32(out var delayVal) && IsPromptPopupDelay(delayVal)
                 ? delayVal : DefaultPromptPopupDelay;
+            var gpuRendering = Text(root, "gpuRendering") is { } gpu && DesktopGpuRendering.IsMode(gpu) ? gpu : DesktopGpuRendering.Automatic;
             if (root.TryGetProperty("onClose", out var value) && value.ValueKind == JsonValueKind.String && TryParse(value.GetString(), out var behavior))
                 return new(behavior, server, width, zoom, review, inherit, reconnect, awake)
                 {
                     RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
                     Scene = scene, ScenesDisabled = scenesDisabled, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
                     SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
-                    PromptPopupDelay = promptPopupDelay,
+                    PromptPopupDelay = promptPopupDelay, GpuRendering = gpuRendering,
                 };
             // Written before the question existed, by the switch of the settings: the user had chosen.
             return root.TryGetProperty("closeToTray", out var tray) && tray.ValueKind is JsonValueKind.True or JsonValueKind.False
@@ -254,7 +258,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                     RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
                     Scene = scene, ScenesDisabled = scenesDisabled, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
                     SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
-                    PromptPopupDelay = promptPopupDelay,
+                    PromptPopupDelay = promptPopupDelay, GpuRendering = gpuRendering,
                 }
                 : Default with
                 {
@@ -262,7 +266,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                     ReconnectRemoteControl = reconnect, KeepAwake = awake, RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
                     Scene = scene, ScenesDisabled = scenesDisabled, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
                     SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
-                    PromptPopupDelay = promptPopupDelay,
+                    PromptPopupDelay = promptPopupDelay, GpuRendering = gpuRendering,
                 };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
@@ -301,6 +305,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                 + (SceneTimelineOpacity == CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkTimelineOpacity ? "" : ",\"sceneTimelineOpacity\":" + SceneTimelineOpacity.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 + (ScenePromptOpacity == CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkPromptOpacity ? "" : ",\"scenePromptOpacity\":" + ScenePromptOpacity.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 + (PromptPopupDelay == DefaultPromptPopupDelay ? "" : ",\"promptPopupDelay\":" + PromptPopupDelay.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                + (GpuRendering == DesktopGpuRendering.Automatic ? "" : ",\"gpuRendering\":" + Quoted(GpuRendering))
                 + "}");
             return true;
         }
