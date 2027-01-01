@@ -1204,7 +1204,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             DiagnosticSink = new DesktopRpcDiagnostics(), ErrorMappers = [new DesktopRpcExceptionLog()], InvocationTimeout = DesktopRpcDiagnostics.InvocationTimeout,
         }));
         state.Chrome.AddHandlers(recoveryBuilder);
-        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ScenesDisabled = options.NoScenes });
+        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { Masker = logCapture?.Masker, RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ScenesDisabled = options.NoScenes });
         recoveryBuilder.AddStartupConfigService(new StartupConfigService(state.ConfigRecovery)
         {
             Continue = () => repaired.TrySetResult(), Exit = () => state.Shell.RequestExit(confirmed: true),
@@ -1784,6 +1784,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ScenesDisabled = options.NoScenes,
             ScenesDisabledProvider = () => state.SceneStore?.ScenesDisabled ?? options.NoScenes,
             ScenesConfiguredProvider = () => state.SceneStore?.HasConfiguredScenes() ?? false,
+            Masker = logCapture?.Masker,
         });
         builder.AddDesktopShellService(new DesktopShellService(shell)
         {

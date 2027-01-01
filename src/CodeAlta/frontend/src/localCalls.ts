@@ -4,8 +4,8 @@ import { NeoRpcClient, type NeoRpcCallOptions } from "@neoastra/client";
  * How the page calls its own host. The host runs on this computer, and a message to it is never lost while the
  * connection lives (NeoAstra reports a closed connection itself): a call that has not answered yet is slow, not
  * failed. So no call to the host is ever given up on a timer. A call ends with its answer, with its `AbortSignal`
- * (its owner went away), or with the end of the connection; a slow call is logged, to the console and to the log of
- * the host, while it waits and once it answers. A call a limit of the host refused before running it is sent again.
+ * (its owner went away), or with the end of the connection; a slow call is written to the log
+ * of the host while it waits and once it answers. A call a limit of the host refused before running it is sent again.
  */
 
 /** How long a call may wait before it is logged as slow: long enough that a busy computer is not a false alarm. */

@@ -1,4 +1,5 @@
-// Never log error messages/objects, arguments, session paths, prompts or provider data.
+// The console goes to the log, which users share (pageLog.ts): of a failed call only its code is written there, not its
+// message, which may hold arguments, session paths, prompts or provider data.
 // Unknown codes are deliberately collapsed rather than trusting arbitrary wire strings.
 export function rpcFailureCode(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;

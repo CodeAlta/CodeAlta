@@ -19,6 +19,7 @@ internal sealed class DesktopPageRecovery
     private readonly Action _load;
     private readonly TimeProvider _time;
     private readonly Queue<long> _reloads = new();
+    private readonly Dictionary<NeoProcessFailureKind, long> _told = [];
 
     /// <summary>Creates the recovery of a page over what a test gives.</summary>
     /// <param name="load">Loads the page again.</param>
@@ -56,6 +57,16 @@ internal sealed class DesktopPageRecovery
     internal static Uri DocumentOf(Uri? shown)
         => shown is not null && DesktopApplication.IsApplicationDocument(shown) ? shown : DesktopApplication.ApplicationDocument;
 
+    /// <summary>Whether a kind of failure was not told within <see cref="Period"/>: a page that stays slow to answer fails again and again.</summary>
+    /// <param name="kind">What failed.</param>
+    /// <returns>Whether the log gets it.</returns>
+    internal bool IsNews(NeoProcessFailureKind kind)
+    {
+        if (_told.TryGetValue(kind, out var told) && _time.GetElapsedTime(told) < Period) return false;
+        _told[kind] = _time.GetTimestamp();
+        return true;
+    }
+
     /// <summary>Loads the page again when a failure took its document away.</summary>
     /// <param name="failure">What failed.</param>
     /// <returns>
@@ -65,10 +76,15 @@ internal sealed class DesktopPageRecovery
     internal bool Recover(NeoProcessFailedEventArgs failure)
     {
         ArgumentNullException.ThrowIfNull(failure);
-        // A process that only drew subframes, or that is slow to answer, leaves the document running.
-        if (failure is not { Kind: NeoProcessFailureKind.WebProcessExited, RecoveryAction: NeoProcessRecoveryAction.RecreateView }) return false;
+        var logger = LogManager.IsInitialized ? LogManager.GetLogger(Rpc.BootService.PageLoggerName) : null;
+        // A process that only drew subframes, or that is slow to answer, leaves the document running. The log has it: a
+        // window that draws badly or stands still may come from it.
+        if (failure is not { Kind: NeoProcessFailureKind.WebProcessExited, RecoveryAction: NeoProcessRecoveryAction.RecreateView })
+        {
+            if (IsNews(failure.Kind)) logger?.Warn($"A process of the web view failed: {failure.Kind}{(failure.IsCrash ? ", crashed" : "")} (code {failure.NativeCode}{(failure.ProcessDescription is { Length: > 0 } process ? $", {process}" : "")})");
+            return false;
+        }
 
-        var logger = LogManager.IsInitialized ? LogManager.GetLogger("CodeAlta.Desktop") : null;
         while (_reloads.TryPeek(out var oldest) && _time.GetElapsedTime(oldest) >= Period) _reloads.Dequeue();
         if (_reloads.Count >= MaximumReloads)
         {

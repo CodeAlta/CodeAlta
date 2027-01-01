@@ -74,51 +74,68 @@ internal sealed class BootService
         return new("ok");
     }
 
-    /// <summary>The most reports of the page the log takes in a minute: a page that loops cannot fill the log.</summary>
-    internal const int ReportsPerMinute = 60;
+    /// <summary>The logger of what happens in the page of a window.</summary>
+    internal const string PageLoggerName = "CodeAlta.Desktop.Page";
 
-    /// <summary>The longest report written; longer ones are cut.</summary>
-    internal const int ReportLength = 1024;
+    /// <summary>The most reports of the page the log takes in a minute: a page that loops cannot fill the log.</summary>
+    internal const int ReportsPerMinute = 120;
+
+    /// <summary>The longest report written, as long as a line of the log page; longer ones are cut.</summary>
+    internal const int ReportLength = DesktopLogCapture.MaximumTextChars;
+    internal const string TruncatedSuffix = " [message truncated]";
+    internal CodeAlta.Agent.Runtime.AgentSecretMasker? Masker { get; init; }
 
     private readonly Lock _reports = new();
     private DateTimeOffset _reportWindow = DateTimeOffset.MinValue;
-    private int _reportCount;
+    private readonly Dictionary<string, int> _reportCounts = new(StringComparer.Ordinal);
 
     /// <summary>The clock of the reports; its tests choose it.</summary>
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// Writes what the page noticed to the log of the application (logger <c>CodeAlta.Desktop.Page</c>): a call that
-    /// waited long, a host that did not answer for a while. The page cannot write files; without this its observations
-    /// stay in its console, which nobody reads after the fact. Answers <c>ok</c>, <c>invalid_request</c>, or
-    /// <c>limited</c> beyond <see cref="ReportsPerMinute"/> reports in a minute.
+    /// Writes what the page noticed to the log of the application (<see cref="PageLoggerName"/>): a call that
+    /// waited long, a host that did not answer for a while, an error that nothing caught, what is written to its
+    /// console. The page cannot write files; without this its observations stay in its console, which nobody reads after the
+    /// fact. Answers <c>ok</c>, <c>invalid_request</c>, or <c>limited</c> beyond <see cref="ReportsPerMinute"/> reports of a window in a minute.
     /// </summary>
     [NeoRpcMethod("report")]
-    public BootReportResponse Report(BootReportRequest request)
+    public BootReportResponse Report(BootReportRequest request, NeoRpcContext context) => Report(request, context.ViewLabel ?? "");
+
+    /// <inheritdoc cref="Report(BootReportRequest, NeoRpcContext)" />
+    /// <param name="request">The report.</param>
+    /// <param name="window">The window of the page: one that fails does not use up the reports of the others.</param>
+    internal BootReportResponse Report(BootReportRequest request, string window)
     {
-        if (request?.Message is not { Length: > 0 } message || request.Level is not ("warning" or "information")) return new("invalid_request");
+        if (request?.Message is not { Length: > 0 } message || request.Level is not ("error" or "warning" or "information")) return new("invalid_request");
         lock (_reports)
         {
             var now = Clock.GetUtcNow();
-            if (now - _reportWindow >= TimeSpan.FromMinutes(1)) { _reportWindow = now; _reportCount = 0; }
-            if (++_reportCount > ReportsPerMinute) return new("limited");
+            if (now - _reportWindow >= TimeSpan.FromMinutes(1)) { _reportWindow = now; _reportCounts.Clear(); }
+            if ((_reportCounts[window] = _reportCounts.GetValueOrDefault(window) + 1) > ReportsPerMinute) return new("limited");
         }
 
-        var text = Clean(message);
-        var logger = LogManager.GetLogger("CodeAlta.Desktop.Page");
-        if (request.Level == "warning") logger.Warn(text);
+        var text = ReportText(message, window);
+        var logger = LogManager.GetLogger(PageLoggerName);
+        if (request.Level == "error") logger.Error(text);
+        else if (request.Level == "warning") logger.Warn(text);
         else logger.Info(text);
         return new("ok");
+    }
 
-        // One line, bounded, without control characters: what the page sends cannot forge other lines of the log.
-        static string Clean(string value)
+    /// <summary>
+    /// The text of a report in the log: one line, bounded, without control characters, so that what the page sends cannot
+    /// forge other lines; with the window when it is not the main one.
+    /// </summary>
+    internal string ReportText(string message, string window)
+    {
+        // The page sends at most 4096 characters. Never shorten an unmasked value, even for an oversized request.
+        var masked = message.Length > 4096 ? "[oversized text omitted]" : Masker?.MaskText(message) ?? message;
+        var line = window.Length == 0 || window == Windows.DesktopWindows.MainLabel ? masked : $"[{window}] {masked}";
+        if (line.Length > ReportLength) line = DesktopLogCapture.Bound(line, ReportLength - TruncatedSuffix.Length) + TruncatedSuffix;
+        return string.Create(line.Length, line, static (span, source) =>
         {
-            var length = Math.Min(value.Length, ReportLength);
-            return string.Create(length, value, static (span, source) =>
-            {
-                for (var index = 0; index < span.Length; index++) span[index] = char.IsControl(source[index]) ? ' ' : source[index];
-            });
-        }
+            for (var index = 0; index < span.Length; index++) span[index] = char.IsControl(source[index]) ? ' ' : source[index];
+        });
     }
 
     [NeoRpcMethod("status")]
@@ -145,7 +162,7 @@ internal sealed class BootService
 
 internal sealed record BootRequest;
 
-/// <summary>What the page reports to the log: <c>warning</c> or <c>information</c>, and its text.</summary>
+/// <summary>What the page reports to the log: <c>error</c>, <c>warning</c> or <c>information</c>, and its text.</summary>
 internal sealed record BootReportRequest(string? Level, string? Message);
 
 /// <summary><c>ok</c>, <c>invalid_request</c> or <c>limited</c>.</summary>

@@ -43,8 +43,8 @@ internal static class DesktopLogging
             ErrorHandler = static failure => Console.Error.WriteLine($"[CodeAlta desktop logging] {failure.Exception.Message}"),
         };
         config.RootLogger.MinimumLevel = LogLevel.Warn;
-        var capture = new DesktopLogCapture();
-        config.RootLogger.Writers.Add(new DesktopCaptureLogWriter(capture) { Masker = masker });
+        var capture = new DesktopLogCapture { Masker = masker };
+        config.RootLogger.Writers.Add(new DesktopCaptureLogWriter(capture));
         var logPath = Path.Combine(directory, "codealta.log");
         LogFormatter formatter = masker is null ? StandardLogFormatter.Instance : new AgentSecretMaskingLogFormatter(StandardLogFormatter.Instance, masker);
         var file = CreateFileWriter(logPath, formatter, out var rotationFailure);

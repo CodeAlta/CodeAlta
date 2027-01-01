@@ -1,6 +1,7 @@
 // English source keys; translations in es, fr, de, ja, zh-CN order.
 export const applicationLogMessages = {
   "System": ["Sistema", "Système", "System", "システム", "系统"],
+  "Interface": ["Interfaz", "Interface", "Oberfläche", "インターフェース", "界面"],
   "Issue trackers": ["Gestores de incidencias", "Suivis de tickets", "Issue-Tracker", "課題トラッカー", "问题跟踪器"],
   "Git": ["Git", "Git", "Git", "Git", "Git"],
   "MCP": ["MCP", "MCP", "MCP", "MCP", "MCP"],

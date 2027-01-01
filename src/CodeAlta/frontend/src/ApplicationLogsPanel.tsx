@@ -10,7 +10,7 @@ import type { MessageKey } from "./localization";
 const refreshMilliseconds = 2000;
 const filters: readonly ["all" | LogTone, MessageKey][] = [["all", "All"], ["info", "Info"], ["warning", "Warnings"], ["error", "Errors"]];
 // The names of the features and of the levels the host knows, in the language of the window; another one shows as the host names it.
-const featureNames: Readonly<Record<string, MessageKey>> = { system: "System", providers: "Providers", sessions: "Sessions", tools: "Tools",
+const featureNames: Readonly<Record<string, MessageKey>> = { system: "System", interface: "Interface", providers: "Providers", sessions: "Sessions", tools: "Tools",
   issues: "Issue trackers", git: "Git", mcp: "MCP", plugins: "Plugins", search: "Search", speech: "Speech", mobile: "Mobile" };
 const levelNames: Readonly<Record<string, MessageKey>> = { trace: "Trace", debug: "Debug", info: "Info", warn: "Warning", error: "Error" };
 

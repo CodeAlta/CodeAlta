@@ -26,6 +26,7 @@ public sealed class LoggingSettingsTests
     [DataRow("CodeAlta.Desktop.McpApps", LogFeatures.Mcp)]
     [DataRow("CodeAlta.Search", LogFeatures.Search)]
     [DataRow("CodeAlta.Desktop.Speech", LogFeatures.Speech)]
+    [DataRow("CodeAlta.Desktop.Page", LogFeatures.Interface)]
     [DataRow("CodeAlta.Desktop", LogFeatures.System)]
     [DataRow("CodeAlta.Desktop.Rpc", LogFeatures.System)]
     [DataRow("CodeAlta", LogFeatures.System)]

@@ -171,6 +171,9 @@ flowchart LR
 - **Answers may come back out of order.** A call that sets a state the host keeps (shown, visible, attached) goes
   through `createOrderedCalls` (`frontend/src/orderedCalls.ts`); a sequence that must stay ordered carries its own
   numbering (the audio chunks of a dictation).
+- **The page watches itself.** Its console and what fails in it unhandled (`frontend/src/pageLog.ts`) go to the log
+  through `boot.report`: the console of the web view is not kept. So the page logs by writing to `console`; `console.debug` stays there, and of an object only its `code` and
+  the names of its parts are logged.
 - **Errors.** Every exception of a command is logged with its correlation id (`DesktopRpcExceptionLog`); the page
   gets `internal_error`, never exception text.
 
@@ -201,7 +204,7 @@ holds its stream back instead of letting it pile up.
 - **No call is given up on a timer** (`localCalls.ts`). The host is local and a message is not lost while the
   connection lives: a call that has not answered is slow, not failed. A call ends with its answer, its
   `AbortSignal` (its owner went away) or a closed connection. A call refused by an admission limit before it ran
-  (`too_many_requests`) is sent again. Slow calls are logged to the console and to the host log.
+  (`too_many_requests`) is sent again. Slow calls are in the host log.
 - **Liveness** (`hostLiveness.ts`): a ping every 10 seconds that also never gives up. A ping that waits shows
   **CodeAlta is busy**; only a closed connection is final, and the window reloads by itself or offers **Reload**.
   A reload opens a new RPC session with the same host: sessions keep running.

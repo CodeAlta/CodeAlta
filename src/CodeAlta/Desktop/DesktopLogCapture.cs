@@ -23,11 +23,17 @@ internal sealed class DesktopLogCapture
     private long _evictedThrough;
     private long _clearedThrough;
 
+    /// <summary>The same masker for incoming reports and the rows written by the log.</summary>
+    internal CodeAlta.Agent.Runtime.AgentSecretMasker? Masker { get; init; }
+
     internal void Append(string timestamp, string level, string logger, ReadOnlySpan<char> text)
     {
+        // The rolling file includes the marker. In the viewer it is translated with the other truncated rows.
+        var shortened = logger == Rpc.BootService.PageLoggerName && text.EndsWith(Rpc.BootService.TruncatedSuffix, StringComparison.Ordinal);
+        if (shortened) text = text[..^Rpc.BootService.TruncatedSuffix.Length];
         var length = Math.Min(text.Length, MaximumTextChars);
         if (length > 0 && length < text.Length && char.IsHighSurrogate(text[length - 1])) length--;
-        var line = new DesktopLogLine(Bound(timestamp, 48), Bound(level, 32), Bound(logger, 128), text[..length].ToString(), length < text.Length, LogFeatures.Of(logger));
+        var line = new DesktopLogLine(Bound(timestamp, 48), Bound(level, 32), Bound(logger, 128), text[..length].ToString(), shortened || length < text.Length, LogFeatures.Of(logger));
         var bytes = Size(line);
         lock (_gate)
         {
@@ -83,7 +89,7 @@ internal sealed class DesktopLogCapture
 
     private static int Size(DesktopLogLine line) => Encoding.UTF8.GetByteCount(line.Text) + Encoding.UTF8.GetByteCount(line.Logger)
         + Encoding.UTF8.GetByteCount(line.Timestamp) + Encoding.UTF8.GetByteCount(line.Level) + line.Feature.Length + 64;
-    private static string Bound(string text, int maximum)
+    internal static string Bound(string text, int maximum)
     {
         var length = Math.Min(text.Length, maximum);
         if (length > 0 && length < text.Length && char.IsHighSurrogate(text[length - 1])) length--;
@@ -97,13 +103,10 @@ internal sealed record DesktopLogLine(string Timestamp, string Level, string Log
 
 internal sealed class DesktopCaptureLogWriter(DesktopLogCapture capture) : LogWriter
 {
-    // Masks the secrets of the machine in the rows; null masks nothing.
-    public CodeAlta.Agent.Runtime.AgentSecretMasker? Masker { get; init; }
-
     protected override void Log(LogMessage message)
     {
         // The exception follows the message on the same row, as in the terminal log view.
         var text = message.Exception is { } exception ? $"{message.Text} | {exception}" : message.Text.ToString();
-        capture.Append(message.Timestamp.ToString("O"), message.Level.ToString(), message.Logger.Name, Masker?.MaskText(text) ?? text);
+        capture.Append(message.Timestamp.ToString("O"), message.Level.ToString(), message.Logger.Name, capture.Masker?.MaskText(text) ?? text);
     }
 }
