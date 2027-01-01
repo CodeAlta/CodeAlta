@@ -361,6 +361,8 @@ Open the logs with `Ctrl+G Ctrl+L` or `/logs` (**Settings > Application Logs**):
 
 In CodeAlta Desktop, each message belongs to a feature: **System**, **Interface** (the page of the window), **Providers**, **Sessions**, **Tools**, **Issue trackers**, **Git**, **MCP**, **Plugins**, **Search**, **Speech** or **Mobile**. The feature list beside the level filter shows the messages of one feature, with the number of messages of each.
 
+A red dot on the gear of the title bar and on **Application Logs** says that an error was written since you last looked at the log. It goes away when you view the log in the foreground. A window in the background does not clear it. Warnings do not show it.
+
 **Log levels** sets what is written to the log: a default level, and a level for any feature that needs another one. Choose **Debug** for the feature you investigate, such as **Issue trackers**, and its details are written while the others stay quiet. The change applies at once and is saved in `config.toml`:
 
 ```toml

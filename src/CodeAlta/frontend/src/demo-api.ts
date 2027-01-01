@@ -345,6 +345,7 @@ export const colorSchemes = Object.freeze({
 });
 // The demo has no host process to log anything.
 export const applicationLogs = Object.freeze({
+  errors: async () => ({ unseen: false }), seen: async () => ({ unseen: false }),
   read: async () => ({ status: "unavailable", rows: [], captureOmitted: "0", readOmitted: 0, captureId: null, boundary: "0", grant: "" }),
   clear: async () => ({ status: "unavailable", captureId: null, clearedRows: 0, coveredOmitted: "0", boundary: "0" }),
   levels: async () => ({ status: "unavailable", level: "info", features: [], levels: [], editable: false }),

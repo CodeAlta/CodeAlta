@@ -328,6 +328,9 @@ internal sealed class DesktopShell
     /// </summary>
     internal void NotifySecretsPending() => Publish(new("secrets-pending", 0));
 
+    /// <summary>Tells the page that the log has a first error the user has not looked at, or none any more (<c>applicationLogs.errors</c>).</summary>
+    internal void NotifyLogErrors() => Publish(new("log-errors", 0));
+
     /// <summary>
     /// Shows the window and tells the page to select a project that a start of <c>alta</c> added (<c>show-project</c>),
     /// with a space it joined. While no page watches (the application starts), the notice waits for the first one.

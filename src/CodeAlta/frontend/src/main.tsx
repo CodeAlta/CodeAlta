@@ -356,6 +356,7 @@ import { GeneralSettings } from "./GeneralSettings";
 import { createHostLiveness, hostCheckInterval, hostPingInterval } from "./hostLiveness";
 import { createSlowCallWatch, installLocalCallPolicy } from "./localCalls";
 import { closingPingInterval, readHostClosing, type HostClosing } from "./hostClosing";
+import { logErrorsEvent, useUnseenLogErrors } from "./unseenLogErrors";
 import { collectSessionRetention, createSessionRetention, navigationStillWanted, type NavigationMoment } from "./sessionRetention";
 import { publishSessionRetention, watchSessionRetention } from "./sessionRetentionRpc";
 import { SessionRetentionGate } from "./SessionRetentionGate";
@@ -2845,6 +2846,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }, [aboutOpen, status?.hostEpoch]);
   // So is the runtime, when the host did not say it at the start.
   useEffect(() => { if (aboutOpen && status?.hostEpoch) readRuntime(); }, [aboutOpen, status?.hostEpoch]);
+  // An error of the log marks Settings and its log page until the user looks there.
+  const unseenLogErrors = useUnseenLogErrors(demoMode ? null : applicationLogs.errors, status?.hostEpoch);
   const shownLocale = useRef(language.locale); shownLocale.current = language.locale;
   // Said once, the first time the installed tool is added to the desktop's applications.
   // The notice may come before the platform is known: it then waits for it, as each platform is told differently.
@@ -2876,7 +2879,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         // A StrictMode probe must not consume the main window's cold-start notices.
         await Promise.resolve();
         if (abort.signal.aborted) return;
-        for await (const notice of await desktopShell.watch({}, { signal: abort.signal })) {
+        const notices = await desktopShell.watch({}, { signal: abort.signal });
+        window.dispatchEvent(new Event(logErrorsEvent)); // An error written before the page watched was not told.
+        for await (const notice of notices) {
           if (abort.signal.aborted) return;
           if (notice.kind === "entry-added") { if (currentPlatform.current) announceEntry(currentPlatform.current); else entryPending.current = true; }
           else if (notice.kind === "exit-requested") requestExit.current();
@@ -2946,6 +2951,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               ? "No file dialog is available on this desktop: drop the files on the prompt or paste them instead." : "The file dialog could not be shown.") }, "file-dialog-problem");
           // A plugin was built again, started or stopped while the application runs.
           else if (notice.kind === "plugins-changed") { setPluginRevision(value => value + 1); window.dispatchEvent(new Event(pluginsChangedEvent)); }
+          else if (notice.kind === "log-errors") window.dispatchEvent(new Event(logErrorsEvent));
           // A use of a secret that asks before use started or stopped waiting for the user: its prompt reads them again.
           else if (notice.kind === "secrets-pending") window.dispatchEvent(new Event(secretsPendingEvent));
         }
@@ -7676,7 +7682,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 label: t("Bookmarks"), title: `${t("Bookmarks")} (Ctrl+G, Ctrl+F)`, onClick: () => openFile(bookmarksTab) },
             ]}
             last={<><PluginButtons place="Rail" context={pluginButtonContext} />
-              <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={16} />} className="activity-settings" aria-label={t("Settings & extensions")} title={`${t("Settings & extensions")} (Ctrl+,)`} onClick={() => navigate("appearance")} /></>} />}
+              <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={16} />} className="activity-settings" aria-label={unseenLogErrors ? `${t("Settings & extensions")} (${t("New errors in the log")})` : t("Settings & extensions")}
+                title={`${t("Settings & extensions")} (Ctrl+,)${unseenLogErrors ? ` · ${t("New errors in the log")}` : ""}`} onClick={() => navigate("appearance")}>
+                {unseenLogErrors && <span className="activity-rail-dot log-error-dot" aria-hidden="true" />}</Button></>} />}
         </WindowBrand>
         {!secondary && <TitleBarActions mode={titleBarButtons}>
           {/* The Fleet button opens the Fleet canvas, whose Settings button is one click away; Settings while its plugin does not run. */}
@@ -8450,7 +8458,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             : null}
           </div>}</SessionTabStrip></main></ProjectReferenceContext.Provider></ModelReferenceContext.Provider>} />
       </div>
-    {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings}
+    {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings} unseenLogErrors={unseenLogErrors}
       spaces={spacesState.available ? spacesState.spaces : []} spacePage={spacePage} onSpacePage={setSpacePage}
       pluginPages={owned ? allPluginPages : []} pluginPage={pluginPage} onPluginPage={openPluginSettings}
       search={{ entries: searchableSettingEntries, source: settingValues, revision: settingsRevision, focusOnOpen: settingsFocusSearch.current, resetRef: resetSettingsSearch }}>
@@ -8572,7 +8580,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "config" ? <ConfigEditorPanel epoch={owned ? status!.hostEpoch : null} project={settingsProject} onApplied={() => void refreshConfiguration()}
         onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "logs" ? <>
-        <ApplicationLogsPanel clearActions={logClearActions} read={demoMode
+        <ApplicationLogsPanel clearActions={logClearActions} seen={demoMode ? undefined : applicationLogs.seen} read={demoMode
           ? async () => ({ status: "unavailable", rows: [], captureOmitted: "0", readOmitted: 0, captureId: null, boundary: "0", grant: "" }) : applicationLogs.read}
           levelsApi={demoMode ? undefined : applicationLogs} epoch={owned ? status!.hostEpoch : null} focusLevels={logsLevelsFocus} levelsRevision={settingsChanges} /></>
       : settingsSection === "providers" ? owned && status?.hostEpoch
@@ -8878,9 +8886,11 @@ const fleetSettingsPages: ReadonlySet<string> = new Set(settingsGroups.find(({ g
 
 // Native modal matches the other shell dialogs: showModal supplies inert background,
 // browser-managed focus trapping and nested native About dialog top-layer ordering.
-function SettingsOverlay({ section, onSection, onClose, spaces, spacePage, onSpacePage, pluginPages, pluginPage, onPluginPage, search, children }: {
+function SettingsOverlay({ section, onSection, onClose, unseenLogErrors, spaces, spacePage, onSpacePage, pluginPages, pluginPage, onPluginPage, search, children }: {
   section: SettingsSection; onSection: (section: SettingsSection) => void;
   onClose: () => void;
+  /** Whether the page of the log is marked: an error was written since the user last looked at it. */
+  unseenLogErrors: boolean;
   /** The spaces, each a page of the Spaces group; empty in a window whose host keeps none. */
   spaces: readonly Space[];
   spacePage: SpacePageTarget | null; onSpacePage: (page: SpacePageTarget | null) => void;
@@ -8964,7 +8974,8 @@ function SettingsOverlay({ section, onSection, onClose, spaces, spacePage, onSpa
           : <div key={group} className="settings-dialog-group">
             <h3>{t(group)}</h3>
             {pages.map(({ id, label, icon }) => <button key={id} type="button" aria-current={counts === null && section === id ? "page" : undefined}
-              data-settings-section={id} data-dimmed={dimmed(id) || undefined} onClick={() => selectSection(id)}><AppIcon name={icon} size={16} /><span>{t(label)}</span>{count(id)}</button>)}
+              data-settings-section={id} data-dimmed={dimmed(id) || undefined} onClick={() => selectSection(id)}><AppIcon name={icon} size={16} /><span>{t(label)}</span>{count(id)}
+              {id === "logs" && unseenLogErrors && <small className="log-error-dot" role="img" aria-label={t("New errors in the log")} title={t("New errors in the log")} />}</button>)}
             {/* Each plugin that has a settings page has its own, after the pages of the extensions, named and iconed as its canvas. */}
             {group === "Extensions" && pluginPages.map(page => {
               const id = page.canvasId ? `plugin/${page.pluginKey}/${page.canvasId}` : `plugin/${page.pluginKey}`;

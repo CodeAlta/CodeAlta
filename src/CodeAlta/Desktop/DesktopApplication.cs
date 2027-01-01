@@ -1299,6 +1299,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // system while the application is in the background, a notice in the window otherwise.
         var notices = state.Notices = new DesktopNotices(alertSurface, state.PluginUi.ShowNotice);
         state.PluginUi.Notices = notices;
+        // An error of the log marks Settings in the window.
+        if (logCapture is not null) logCapture.UnseenErrorChanged += shell.NotifyLogErrors;
         // A use of a secret that asks before use waits for the user while the application is in the background: a notification,
         // which brings the window and its prompt back.
         // The prompt of the page reads them again at each change.

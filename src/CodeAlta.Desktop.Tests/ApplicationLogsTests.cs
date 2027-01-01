@@ -26,6 +26,29 @@ public sealed class ApplicationLogsTests
     }
 
     [TestMethod]
+    public void AnError_IsUnseenUntilItsSnapshotIsAcknowledged_AndEachChangeIsToldOnce()
+    {
+        var capture = new DesktopLogCapture();
+        var rpc = new ApplicationLogsService(capture);
+        var changes = new List<bool>();
+        capture.UnseenErrorChanged += () => changes.Add(rpc.Errors(new()).Unseen);
+        capture.Append("t", "Warn", "test", "a warning marks nothing");
+        Assert.IsFalse(rpc.Errors(new()).Unseen);
+        capture.Append("t", "Error", "test", "failed");
+        var first = rpc.Read(new());
+        Assert.IsTrue(rpc.Errors(new()).Unseen, "a background read is not an acknowledgement");
+        capture.Append("t", "Error", "test", "failed once more");
+        Assert.IsTrue(rpc.Seen(new(first.CaptureId!, first.Boundary, first.Grant)).Unseen, "a later error is still new");
+        var latest = rpc.Read(new());
+        Assert.IsTrue(rpc.Seen(new(latest.CaptureId!, latest.Boundary, first.Grant)).Unseen, "the grant must match");
+        Assert.IsFalse(rpc.Seen(new(latest.CaptureId!, latest.Boundary, latest.Grant)).Unseen);
+        Assert.IsFalse(rpc.Seen(new(first.CaptureId!, first.Boundary, first.Grant)).Unseen, "an older acknowledgement cannot move backwards");
+        capture.Append("t", "Fatal", "test", "failed again");
+        CollectionAssert.AreEqual(new[] { true, false, true }, changes);
+        Assert.IsFalse(new ApplicationLogsService(null).Errors(new()).Unseen);
+    }
+
+    [TestMethod]
     public void Clear_RejectsFabricatedBoundaryIdentityAndConfirmation_AccountsForOnlyActualEvictions()
     {
         var capture = new DesktopLogCapture();

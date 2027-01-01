@@ -282,6 +282,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(StartupConfigExitResponse))]
 [JsonSerializable(typeof(ApplicationLogsRequest))]
 [JsonSerializable(typeof(ApplicationLogsResponse))]
+[JsonSerializable(typeof(ApplicationLogsErrors))]
+[JsonSerializable(typeof(ApplicationLogsSeenRequest))]
 [JsonSerializable(typeof(ApplicationLogsClearRequest))]
 [JsonSerializable(typeof(ApplicationLogsClearResponse))]
 [JsonSerializable(typeof(ApplicationLogLevelsRequest))]

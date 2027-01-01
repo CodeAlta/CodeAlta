@@ -928,6 +928,7 @@ export const messages = dictionary({
   "Runtime folder": ["Carpeta del runtime", "Dossier du runtime", "Ordner der Laufzeit", "ランタイムのフォルダー", "运行时文件夹"],
   ".NET installation": ["Instalación de .NET", "Installation de .NET", ".NET-Installation", ".NET のインストール先", ".NET 安装位置"],
   "Executable": ["Ejecutable", "Exécutable", "Ausführbare Datei", "実行ファイル", "可执行文件"],
+  "New errors in the log": ["Errores nuevos en el registro", "Nouvelles erreurs dans le journal", "Neue Fehler im Protokoll", "ログに新しいエラーがあります", "日志中有新错误"],
   "Copy the details": ["Copiar los detalles", "Copier les détails", "Details kopieren", "詳細をコピー", "复制详细信息"],
   "Recent": ["Reciente", "Récent", "Zuletzt", "最近", "最近"],
   "Path metadata observed; Send revalidates": ["Metadatos de ruta observados; Enviar revalida", "Métadonnées du chemin observées ; l'envoi les revalide", "Pfadmetadaten beobachtet; Senden validiert erneut", "パスのメタデータを確認済み。送信時に再検証します", "已观察路径元数据；发送时重新验证"],
