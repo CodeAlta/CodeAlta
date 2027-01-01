@@ -57,6 +57,18 @@ test("General leaves unavailable shell controls out without hiding local welcome
   assert.doesNotMatch(general, /settings-instance-title/);
 });
 
+test("General shows GPU rendering with the way out of a frozen window, only where the host offers it", () => {
+  const entry = builtInSettings.find(setting => setting.id === "general.gpu_rendering")!;
+  const source: SettingValueSource = { get: async () => ({ status: "ok", value: "auto", source: "default", message: null, choices: null }),
+    set: async () => ({ status: "ok", value: null, previous: null, message: null }) };
+  const general = renderToStaticMarkup(<GeneralSettings gpuRendering={{ entry, source }} />);
+  assert.match(general, />Graphics<\/h2>/);
+  assert.match(general, /data-setting="general.gpu_rendering"/);
+  assert.match(general, /alta --no-gpu/);
+  assert.match(general, /Applies at next startup/);
+  assert.doesNotMatch(renderToStaticMarkup(<GeneralSettings />), /GPU rendering/);
+});
+
 test("General shows the id of this instance with the warning that it is public", () => {
   const entry = builtInSettings.find(setting => setting.id === "instance.id")!;
   const source: SettingValueSource = { get: async () => ({ status: "ok", value: "worker-ab12", source: "user", message: null, choices: null }),

@@ -697,6 +697,40 @@ public sealed class DesktopSettingsTests
         Assert.AreEqual("default", (await settings.GetAsync("general.prompt_popup_delay", null, CancellationToken.None)).Source);
     }
 
+    [TestMethod]
+    public async Task GpuRendering_RoundTrips_AndIsOfferedOnLinuxOnly()
+    {
+        using var fixture = Fixture.Create();
+        var shell = new DesktopShell(fixture.Root);
+        Assert.AreEqual("auto", shell.GpuRendering);
+        Assert.IsFalse(shell.SetGpuRendering("maybe"));
+        Assert.IsFalse(shell.SetGpuRendering(null));
+        foreach (var mode in new[] { "on", "off", "auto" })
+        {
+            Assert.IsTrue(shell.SetGpuRendering(mode));
+            Assert.AreEqual((mode, mode), (shell.GpuRendering, DesktopPreferences.Load(fixture.Root).GpuRendering));
+        }
+
+        // A stored value that is not one of them falls back to the default.
+        foreach (var stored in new[] { "\"maybe\"", "1", "null" })
+        {
+            File.WriteAllText(Path.Combine(fixture.Root, "preferences.json"), "{\"onClose\":\"ask\",\"gpuRendering\":" + stored + "}");
+            Assert.AreEqual("auto", DesktopPreferences.Load(fixture.Root).GpuRendering, stored);
+        }
+
+        var bindings = DesktopSettingBindings.Create(new DesktopSettingSources { Config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = fixture.Root }), Shell = shell });
+        var settings = new DesktopSettings(DesktopSettingsCatalog.Load(), bindings);
+        var set = await settings.SetAsync("general.gpu_rendering", Value("\"on\""), null, Agent, CancellationToken.None);
+        if (!OperatingSystem.IsLinux())
+        {
+            Assert.AreNotEqual(AltaSettingStatus.Ok, set.Status);
+            return;
+        }
+
+        Assert.AreEqual((AltaSettingStatus.Ok, "on", "on"), (set.Status, set.Value!.Value.GetString(), shell.GpuRendering));
+        Assert.AreEqual(AltaSettingStatus.Invalid, (await settings.SetAsync("general.gpu_rendering", Value("\"maybe\""), null, Agent, CancellationToken.None)).Status);
+    }
+
     private static JsonElement Value(string json)
     {
         using var document = JsonDocument.Parse(json);

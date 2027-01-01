@@ -110,6 +110,8 @@ internal static class DesktopSettingBindings
         Add("general.prompt_popup_delay", () => SettingValues.Of(shell!.PromptPopupDelay),
             value => shell!.SetPromptPopupDelay(value.GetInt32()) ? null
                 : $"The prompt popup delay must be between {DesktopPreferences.MinimumPromptPopupDelay} and {DesktopPreferences.MaximumPromptPopupDelay} milliseconds.", HasShell);
+        Add("general.gpu_rendering", () => SettingValues.Of(shell!.GpuRendering),
+            value => shell!.SetGpuRendering(value.GetString()) ? null : "GPU rendering is auto, on or off.", () => OperatingSystem.IsLinux() && HasShell());
         Add("general.external_editor", () => SettingValues.Write(writer =>
         {
             var editor = shell!.ExternalEditor;

@@ -4873,6 +4873,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [settingsChanges, setSettingsChanges] = useState(0);
   const settingsRevision = useMemo(() => ({ windowSettings, settingsChanges }), [windowSettings, settingsChanges]);
   const terminalShellSetting = settingEntries.find(entry => entry.id === "general.terminal_shell" && entry.available);
+  const gpuRenderingSetting = settingEntries.find(entry => entry.id === "general.gpu_rendering" && entry.available);
   const instanceSetting = settingEntries.find(entry => entry.id === "instance.id" && entry.available);
   // The pages of the plugins in Settings: their settings canvases, and a page for the settings of a plugin that has none.
   const allPluginPages = useMemo(() => [...pluginPages, ...typedSettingsPages(settingEntries)], [pluginPages, settingEntries]);
@@ -8474,6 +8475,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         promptPopupDelay={owned && typeof shellPreferences?.promptPopupDelay === "number" ? { milliseconds: normalizePromptTriggerDelay(shellPreferences.promptPopupDelay), set: setPromptPopupDelay } : null}
         externalEditor={owned ? { api: externalEditorSettings, onChanged: externalOpener.accept } : null}
         terminalShell={owned && terminalShellSetting && terminalSystem?.profiles.length ? { entry: terminalShellSetting, source: settingValues, revision: settingsRevision } : null}
+        gpuRendering={owned && gpuRenderingSetting ? { entry: gpuRenderingSetting, source: settingValues, revision: settingsRevision } : null}
         instance={owned && instanceSetting ? { entry: instanceSetting, source: settingValues, revision: settingsRevision } : null} />
       : settingsSection === "permissions" ? <PermissionSettings confirms={{ ...confirms, set: setConfirm }} tools={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: globalConfig } : null}
         managed={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: managedPolicy } : null}

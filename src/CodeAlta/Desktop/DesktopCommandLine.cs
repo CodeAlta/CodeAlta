@@ -71,6 +71,9 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
     /// <summary>Safe-start switch (<c>--no-scenes</c>) that disables session scenes unconditionally for this launch.</summary>
     internal bool NoScenes { get; init; }
 
+    /// <summary>Safe-start switch (<c>--no-gpu</c>, Linux) that draws the windows without the GPU for this launch.</summary>
+    internal bool NoGpu { get; init; }
+
     /// <summary>
     /// The folder of a separate profile (<c>--profile</c>, <c>CODEALTA_HOME</c>), as a full path: its own configuration,
     /// sessions and window data, in place of <c>~/.alta</c>. Null for the profile of the user.
@@ -154,6 +157,9 @@ internal static class DesktopCommandLine
     /// <summary>Safe-start switch that disables session scenes unconditionally for this launch.</summary>
     internal const string NoScenesOption = "--no-scenes";
 
+    /// <summary>Draws the windows without the GPU for this launch, on Linux.</summary>
+    internal const string NoGpuOption = "--no-gpu";
+
     /// <summary>The environment variable that does what <see cref="AutomatedOption"/> does.</summary>
     internal const string AutomatedVariable = "CODEALTA_AUTOMATED";
 
@@ -175,6 +181,7 @@ internal static class DesktopCommandLine
                               Open a new session from a codealta:// deep link.
           alta --dev          Start the developer instance beside the normal one.
           alta --no-scenes    Start without session scenes (safe start).
+          alta --no-gpu       Start without GPU rendering, when the window freezes (Linux).
           alta --profile <f>  Use the profile in the folder <f> instead of ~/.alta.
           alta --wait         Start it and keep the terminal until it exits.
           alta --exit         Ask the running CodeAlta Desktop to exit.
@@ -296,15 +303,20 @@ internal static class DesktopCommandLine
         error = InvalidOptions;
         // An automated start goes with any start, alta --exit included, where it changes nothing: the running
         // application decides how it exits.
-        if (!TryTakeStartOptions(ref args, out var automated, out var noScenes, out var mcpHost, out var mcpPort)) return false;
+        if (!TryTakeStartOptions(ref args, out var automated, out var noScenes, out var noGpu, out var mcpHost, out var mcpPort)) return false;
+        if (noGpu && !OperatingSystem.IsLinux())
+        {
+            error = $"{NoGpuOption} is for Linux.";
+            return false;
+        }
         if (!TryParseStart(args, directoryExists, fileExists, home, out options, out error)) return false;
-        if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null || noScenes))
+        if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null || noScenes || noGpu))
         {
             options = null;
             error = InvalidOptions;
             return false;
         }
-        options = options with { Automated = automated, NoScenes = noScenes, McpHost = mcpHost, McpPort = mcpPort };
+        options = options with { Automated = automated, NoScenes = noScenes, NoGpu = noGpu, McpHost = mcpHost, McpPort = mcpPort };
         return true;
     }
 
@@ -570,6 +582,16 @@ internal static class DesktopCommandLine
         return options.Profile is { } profile ? [ProfileOption, profile] : [];
     }
 
+    /// <summary>The command that exits the running instance a start stands for: the normal one, the developer one or the one of a profile.</summary>
+    /// <param name="options">The options of the start.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+    internal static string ExitCommand(DesktopLaunchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var instance = options.Developer ? $" {CodeAltaInstanceProfile.DeveloperOption}" : options.Profile is { } profile ? $" {ProfileOption} \"{profile}\"" : "";
+        return $"alta{instance} {ExitOption}";
+    }
+
     // A separate profile keeps all of its data in its folder, the data of the window too: a profile is moved off the home
     // folder of the user (where it may not be trusted) as a whole.
     private static DesktopLaunchOptions CreateProfileOptions(string profile, string? project) =>
@@ -597,10 +619,11 @@ internal static class DesktopCommandLine
 
     // Scan once, respecting option values and the end-of-options marker. In particular, a prompt can
     // literally be "--automated". Reject extra arguments after a handler URL before probing any paths.
-    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out bool noScenes, out string? host, out int? port)
+    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out bool noScenes, out bool noGpu, out string? host, out int? port)
     {
         automated = false;
         noScenes = false;
+        noGpu = false;
         host = null;
         port = null;
         var rest = new List<string>(args.Length);
@@ -633,6 +656,10 @@ internal static class DesktopCommandLine
                 case NoScenesOption:
                     if (noScenes) return false;
                     noScenes = true;
+                    break;
+                case NoGpuOption:
+                    if (noGpu) return false;
+                    noGpu = true;
                     break;
                 case McpHostOption when host is null && i + 1 < args.Length && IsMcpHost(args[i + 1]):
                     host = args[++i];

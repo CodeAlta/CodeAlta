@@ -262,6 +262,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     /// <summary>Asks the running CodeAlta to show its window and handle this start.</summary>
     private static int ActivateRunningInstance(DesktopLaunchOptions options)
     {
+        // Showing the window of the running one, which may be the frozen one, would look as if the option had done nothing.
+        if (options.NoGpu)
+        {
+            Console.Error.WriteLine(DesktopGpuRendering.AlreadyRunning(options));
+            return 1;
+        }
+
         var routed = false;
         var result = NeoApplication.Run(ApplicationOptions(options), async application =>
         {
@@ -354,6 +361,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 if (network.Error is { } networkError) logger.Warn(networkError);
                 logger.Info($"Network proxy: {CodeAlta.Catalog.Network.ProxySettings.NameOf(network.Proxy.Settings.Mode)}{(network.Sandboxed ? " (sandboxed)" : "")}");
             }
+            if (OperatingSystem.IsLinux()) DesktopGpuRendering.Apply(options);
             var result = NeoApplication.Run(ApplicationOptions(options), desktop.RunOwnedAsync);
             // A native loop ending externally is NOT evidence that host work terminated.
             if (CanReleaseOwnedLease(desktop._hostCreation, desktop._hostDisposal, desktop._nativeConfirmed)) desktop._lease.Dispose();
