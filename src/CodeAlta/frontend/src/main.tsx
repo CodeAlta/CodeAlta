@@ -52,7 +52,7 @@ import {
   type ReminderListResponse,
   type ReminderDetailRequest,
   type ConfigurationSnapshot, type WorkspaceClaudeCodeConversation, type WorkspaceMovedSession, type WorkspaceProject, type WorkspaceSession, type WorkspaceSnapshot, type WorkspaceWantedSearch,
-  desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
+  desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
   skills as skillsApi, snippets as snippetsApi, scenes as scenesApi,
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
@@ -326,7 +326,7 @@ import { DiskUsagePanel } from "./diskUsage/DiskUsagePanel";
 import { createDiskUsageHub } from "./diskUsage/diskUsageHub";
 import "./diskUsage/diskUsage.css";
 import { useStorageMaintenance } from "./storage/useStorageMaintenance";
-import { browser as browserApi, diskUsage as diskUsageApi, storage } from "#neoastra";
+import { browser as browserApi, diskUsage as diskUsageApi, storage, type BootSystemInfo } from "#neoastra";
 import { BrowserTab, browserNotice } from "./browser/BrowserTab";
 import { OpenBrowserContext } from "./browser/openBrowser";
 import { keyOfChord, setBrowserShortcuts, shortcutChords } from "./browser/browserShortcuts";
@@ -2808,22 +2808,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (!signal.aborted && !updateChecked.current) setAppUpdateResult({ status: "failed", packageId: "CodeAlta", currentVersion: "", latestVersion: null, command: null, releaseNotes: null, canInstall: false, installed: null });
     });
   }
-  // A .NET runtime that can crash the application is said once a window, with the way to the download page. The About
-  // page shows what the host said of that runtime.
-  const [appRuntime, setAppRuntime] = useState<AppRuntimeResponse | null>(null);
-  const runtimeAsked = useRef(false);
-  function readRuntime() {
-    if (runtimeAsked.current) return;
-    runtimeAsked.current = true;
+  // A .NET runtime that can crash the application is said once a window, with the way to the download page.
+  const aboutOpen = settingsOpen && settingsSection === "about";
+  const runtimeChecked = useRef(false);
+  function checkRuntime() {
+    if (runtimeChecked.current) return;
+    runtimeChecked.current = true;
     void appUpdate.runtimeStatus({}, { timeoutMilliseconds: 15_000 }).then(runtime => {
-      setAppRuntime(runtime);
       const toast = runtimeNotification(runtime, shownLocale.current,
         () => void appUpdate.openRuntimeDownload({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The page names the version to install. */ }));
       if (toast) showToast(toast, "runtime-update");
-      // A host that does not answer says nothing of its runtime: it is asked again when the About page opens.
-    }, () => { runtimeAsked.current = false; });
+    }, () => { runtimeChecked.current = false; });
   }
-  useEffect(() => { if (status?.hostEpoch) readRuntime(); }, [status?.hostEpoch]);
+  useEffect(() => { if (status?.hostEpoch) checkRuntime(); }, [status?.hostEpoch]);
   useEffect(() => {
     if (!status?.hostEpoch) return;
     const abort = new AbortController();
@@ -2837,15 +2834,27 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     return () => { abort.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", again); window.removeEventListener("focus", again); };
   }, [status?.hostEpoch]);
   // The About page shows the result: it is asked for again when the page opens.
-  const aboutOpen = settingsOpen && settingsSection === "about";
   useEffect(() => {
-    if (!aboutOpen || !status?.hostEpoch || !updateChecked.current) return;
+    if (!aboutOpen || !status?.hostEpoch) return;
+    checkRuntime();
+    if (!updateChecked.current) return;
     const abort = new AbortController();
     checkForUpdate(true, abort.signal);
     return () => abort.abort();
   }, [aboutOpen, status?.hostEpoch]);
-  // So is the runtime, when the host did not say it at the start.
-  useEffect(() => { if (aboutOpen && status?.hostEpoch) readRuntime(); }, [aboutOpen, status?.hostEpoch]);
+  // What the host runs on is read each time the page opens: the screens and the power mode change.
+  const [systemInfo, setSystemInfo] = useState<BootSystemInfo | null>(null);
+  useEffect(() => {
+    setSystemInfo(null);
+    if (!aboutOpen || !status?.hostEpoch) return;
+    const abort = new AbortController();
+    void boot.systemInfo({}, { signal: abort.signal }).then(value => {
+      if (!abort.signal.aborted) setSystemInfo(value);
+    }, () => {
+      if (!abort.signal.aborted) setSystemInfo({ status: "failed", facts: [] });
+    });
+    return () => abort.abort();
+  }, [aboutOpen, status?.hostEpoch]);
   // An error of the log marks Settings and its log page until the user looks there.
   const unseenLogErrors = useUnseenLogErrors(demoMode ? null : applicationLogs.errors, status?.hostEpoch);
   const shownLocale = useRef(language.locale); shownLocale.current = language.locale;
@@ -8497,7 +8506,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "labels" ? <LabelSettings hub={labelsHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         canEdit={owned && !!mutation?.capability.canMutate()} focus={labelFocus} />
       : settingsSection === "about" ? <AboutSettings status={status} bootError={!!error} demo={demoMode} logo={logoUrl}
-        update={owned ? appUpdateResult : undefined} updateInstall={owned ? appUpdateInstall : undefined} runtime={owned ? appRuntime : undefined}
+        update={owned ? appUpdateResult : undefined} updateInstall={owned ? appUpdateInstall : undefined} system={owned ? systemInfo : undefined}
         onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} onCancelInstallUpdate={cancelUpdate} onRestartUpdate={restartForUpdate}
         hideReleaseNotes={releaseNotesPreferences.hideOnStartup}
         onHideReleaseNotes={hide => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup: hide })} />

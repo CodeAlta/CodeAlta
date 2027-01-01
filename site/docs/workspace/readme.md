@@ -275,7 +275,12 @@ CodeAlta Desktop ships this guide and shows it in a tab, without a connection. O
 
 Open **About** with `Ctrl+G Ctrl+A` or `/about`: it shows the version and whether a newer one exists.
 
-In CodeAlta Desktop, About also says which .NET CodeAlta runs with: the version of the runtime, its folder, the .NET installation it belongs to and the executable that was started. With several .NET installations on a computer, this is the one that was picked. The copy button copies these details, for a bug report.
+In CodeAlta Desktop, About also says:
+
+- **which .NET CodeAlta runs with**: the version of the runtime, its folder, the .NET installation it belongs to and the executable that was started. With several .NET installations on a computer, this is the one that was picked;
+- **what it runs on**: the operating system, processor, memory, GPU, monitors, power mode, web view, start options and plugins, and on Linux the desktop session, GTK and the variables that change how the window is drawn.
+
+The copy button copies these details for a bug report. They hold no computer name, account or project, and your home folder is written `~`; the plugins you installed are in them by name. The log has them too, at each start.
 
 CodeAlta checks NuGet for a newer package at startup; CodeAlta Desktop checks again every ten minutes and when you open About. A notice gives the new version and its release notes:
 

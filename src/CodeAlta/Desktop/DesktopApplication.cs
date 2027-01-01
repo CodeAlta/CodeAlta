@@ -566,6 +566,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public DesktopKeepAwake? KeepAwake;
         public DesktopExitSignals? ExitSignals;
         public DesktopUiWatchdog? UiWatchdog;
+        public DesktopSystemInfo? SystemInfo;
         public IDisposable? FileDropsLifetime;
         public IAsyncDisposable? EnvironmentLifetime, RpcLifetime, ViewLifetime, BindingLifetime, ChromeLifetime, InstanceLifetime;
         public IAsyncDisposable? UiLifetime;
@@ -1365,6 +1366,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             try { await modelServers.StartAsync(CancellationToken.None).ConfigureAwait(false); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException) { }
         });
+        // What a report of a problem needs to know of this computer: in the log of each start, and on Settings → About.
+        var runtime = state.Environment.RuntimeInfo;
+        var systemInfo = state.SystemInfo = new DesktopSystemInfo(localModelHost is null ? new CodeAlta.ModelServers.Hardware.HardwareProbe().ProbeAsync : localModelHost.GetHardwareAsync)
+        {
+            WebView = DesktopSystemInfo.DescribeWebView(runtime.BackendName, DesktopGtk.WebKitVersion?.ToString() ?? runtime.BrowserVersion), Displays = windows.DisplaysAsync,
+            Plugins = () => host.PluginRuntime.ActivePlugins.OrderBy(static plugin => plugin.Origin == PluginOrigin.BuiltIn).Select(static plugin =>
+                $"{plugin.Descriptor.DisplayName ?? plugin.Descriptor.RuntimeKey}{(plugin.Origin == PluginOrigin.BuiltIn ? "" : $" {plugin.Descriptor.Version ?? "(no version)"}")}"),
+        };
+        _ = systemInfo.LogAsync();
         // The bookmarks of the sessions of this instance, in its database. A bookmarked session is kept by the
         // retention of sessions, which deletes nothing before the bookmarks were read.
         var bookmarks = state.Bookmarks = new CodeAlta.Catalog.Bookmarks.BookmarkService(host.ApplicationDatabase,
@@ -1786,7 +1796,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ScenesDisabled = options.NoScenes,
             ScenesDisabledProvider = () => state.SceneStore?.ScenesDisabled ?? options.NoScenes,
             ScenesConfiguredProvider = () => state.SceneStore?.HasConfiguredScenes() ?? false,
-            Masker = logCapture?.Masker,
+            SystemInfo = state.SystemInfo, Masker = logCapture?.Masker,
         });
         builder.AddDesktopShellService(new DesktopShellService(shell)
         {

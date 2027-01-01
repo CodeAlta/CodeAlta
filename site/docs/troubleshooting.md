@@ -11,7 +11,7 @@ Use `Ctrl+G Ctrl+L` or `/logs`. Logs are the first place to look for provider, c
 - CodeAlta Desktop: `CodeAlta/desktop/logs` in the local application data folder, such as `%LOCALAPPDATA%\CodeAlta\desktop\logs` on Windows;
 - CodeAlta TUI: `~/.alta/logs/`.
 
-In CodeAlta Desktop, filter the logs by feature, and set **Log levels** to **Debug** for the feature that fails to see more of it: see [Logs and recovery](workspace/settings.md#logs-and-recovery).
+In CodeAlta Desktop, filter the logs by feature, and set **Log levels** to **Debug** for the feature that fails to see more of it: see [Logs and recovery](workspace/settings.md#logs-and-recovery). For a bug report, also copy the details of [About](workspace/readme.md#about-and-updates).
 
 ## An issue tracker shows an error
 

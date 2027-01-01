@@ -44,6 +44,9 @@ internal sealed class BootService
     /// <summary>Optional cheap check for whether any global, space, project, or session scene is configured.</summary>
     internal Func<bool>? ScenesConfiguredProvider { get; init; }
 
+    /// <summary>The system CodeAlta runs on; null where the host keeps none, as in the configuration recovery.</summary>
+    internal DesktopSystemInfo? SystemInfo { get; init; }
+
     /// <summary>Applies the window's theme and background, optionally persisting it for the next start.</summary>
     [NeoRpcMethod("appearance")]
     public BootAppearanceResponse Appearance(BootAppearanceRequest request, NeoRpcContext context)
@@ -138,6 +141,15 @@ internal sealed class BootService
         });
     }
 
+    /// <summary>Reads what a report of a problem should say of the computer, without what names the user.</summary>
+    [NeoRpcMethod("systemInfo")]
+    public async Task<BootSystemInfo> SystemInfoAsync(BootRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (SystemInfo is null) return new("unavailable", []);
+        return new("ok", await SystemInfo.ReadAsync(cancellationToken).ConfigureAwait(false));
+    }
+
     [NeoRpcMethod("status")]
     public BootStatus Status(BootRequest request)
     {
@@ -161,6 +173,9 @@ internal sealed class BootService
 }
 
 internal sealed record BootRequest;
+
+/// <summary>The facts of the system (<see cref="DesktopSystemFact"/>), or <c>unavailable</c>.</summary>
+internal sealed record BootSystemInfo(string Status, IReadOnlyList<DesktopSystemFact> Facts);
 
 /// <summary>What the page reports to the log: <c>error</c>, <c>warning</c> or <c>information</c>, and its text.</summary>
 internal sealed record BootReportRequest(string? Level, string? Message);
@@ -225,6 +240,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(BootRequest))]
 [JsonSerializable(typeof(BootReportRequest))]
 [JsonSerializable(typeof(BootReportResponse))]
+[JsonSerializable(typeof(BootSystemInfo))]
 [JsonSerializable(typeof(BootAppearanceRequest))]
 [JsonSerializable(typeof(BootAppearanceResponse))]
 [JsonSerializable(typeof(AppUpdateRequest))]

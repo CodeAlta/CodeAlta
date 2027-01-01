@@ -1,7 +1,7 @@
 // Empty, owned first-start fixture. All services are in-browser and inert: no native bridge,
 // catalog, provider initialization or user profile is used.
 import type { BootStatus, ConfigurationSnapshot, DesktopShellPreferences, GlobalConfigProvidersResponse, SpacesResponse, WorkspaceSnapshot } from "#neoastra";
-import { desktopShell as demoShell, globalConfig as demoConfig, modelCatalog as demoModels, spaces as demoSpaces, workspace as demoWorkspace } from "./demo-api";
+import { boot as demoBoot, desktopShell as demoShell, globalConfig as demoConfig, modelCatalog as demoModels, spaces as demoSpaces, workspace as demoWorkspace } from "./demo-api";
 export * from "./demo-api";
 
 const epoch = "12345678-1234-1234-1234-123456789abc";
@@ -9,6 +9,7 @@ const calls: string[] = [];
 Object.assign(window, { startupLayoutFixture: { calls } });
 
 export const boot = {
+  ...demoBoot,
   status: async (): Promise<BootStatus> => {
     // Native RPC replies arrive after the mount, not in its microtask batch. Leave an initial
     // workspace frame before App receives its boot status and opens the provider settings.
@@ -17,7 +18,6 @@ export const boot = {
       commandReviewEnabled: false, ownedAsksEnabled: false, ownedUserInputEnabled: false,
       configRecovery: false, providerSetup: true, developerMode: false, closing: null, productName: "CodeAlta", version: "fixture" };
   },
-  appearance: async () => ({ status: "ok" }),
 };
 export const workspace = {
   ...demoWorkspace,
