@@ -5,8 +5,10 @@ using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
+using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Tests;
@@ -23,6 +25,7 @@ public sealed class RemoteSessionHostTests
     private static readonly RemoteSessionHostOptions Quick = new()
     {
         MinimumBackoff = TimeSpan.FromMilliseconds(50), MaximumBackoff = TimeSpan.FromMilliseconds(200), ListInterval = TimeSpan.FromMilliseconds(200),
+        JobOutputInterval = TimeSpan.FromMilliseconds(50),
     };
 
     public TestContext TestContext { get; set; } = null!;
@@ -620,6 +623,71 @@ public sealed class RemoteSessionHostTests
         CollectionAssert.DoesNotContain(input, "Taken back steer", "The model never got what was taken back.");
         await WaitForAsync(async () => (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry?.ActiveRunId is null, "the run to end", token);
         Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-kept", token).WithinAsync(Patience, token), "The model has it.");
+    }
+
+    [TestMethod]
+    public async Task RemoteHost_ListsTheBackgroundJobOfASession_FollowsWhatItWrites_AndStopsIt()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartWithReadsAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        fixture.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Done.")));
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Prompt: "Start", Selection: new FleetModelSelection("scripted", ScriptedFleetProvider.Model)),
+            "jobs-1", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        var command = new HeldCommand();
+        var jobs = fixture.Host.RuntimeService.Jobs;
+        var job = jobs.Start(new()
+        {
+            SessionId = created.SessionId, Command = "npm run build", Title = "Build", Folder = fixture.Root, Notification = SessionJobNotification.Never,
+            Starter = (_, _, _, onOutput) => { command.Write = onOutput; return command; },
+        }).Job!;
+        command.Write!("first\n");
+
+        var task = (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry!.BackgroundTasks.Single();
+        Assert.AreEqual((job.Id, "command", "Build", true, null), (task.TaskId, task.Kind, task.Description, task.IsJob, task.Outcome));
+        var details = await host.ReadJobAsync(created.SessionId, job.Id, token);
+        Assert.AreEqual(("npm run build", fixture.Root), (details?.Command, details?.WorkingDirectory));
+        Assert.IsNull(await host.ReadJobAsync("another-session", job.Id, token));
+
+        await using var output = host.ObserveJobOutputAsync(created.SessionId, job.Id, token).GetAsyncEnumerator(token);
+        Assert.IsTrue(await output.MoveNextAsync().AsTask().WithinAsync(Patience, token));
+        Assert.AreEqual(("first", 0L, true), (output.Current.Text, output.Current.Start, output.Current.IsReset));
+        command.Write("second\n");
+        Assert.IsTrue(await output.MoveNextAsync().AsTask().WithinAsync(Patience, token));
+        Assert.AreEqual(("\nsecond", 5L, false), (output.Current.Text, output.Current.Start, output.Current.IsReset));
+
+        // Stopping needs drive, as the other commands of the session do.
+        var paired = fixture.Service.TrustedDevices.List().Single(device => device.DeviceId == fixture.ViewerIdentity.DeviceId).Permissions;
+        fixture.Service.TrustedDevices.SetPermissions(fixture.ViewerIdentity.DeviceId, DevicePermissions.View);
+        Assert.AreEqual("unavailable", await host.StopBackgroundTaskAsync(created.SessionId, job.Id, token));
+        Assert.AreEqual(SessionJobState.Running, jobs.Get(job.Id)!.State);
+        fixture.Service.TrustedDevices.SetPermissions(fixture.ViewerIdentity.DeviceId, paired);
+        Assert.AreEqual("ok", await host.StopBackgroundTaskAsync(created.SessionId, job.Id, token));
+
+        while (!output.Current.IsComplete) Assert.IsTrue(await output.MoveNextAsync().AsTask().WithinAsync(Patience, token));
+        var stopped = (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry!.BackgroundTasks.Single();
+        Assert.AreEqual(AgentBackgroundTaskOutcome.Stopped, stopped.Outcome);
+    }
+
+    // A command that goes on until it is killed.
+    private sealed class HeldCommand : IShellCommandProcess
+    {
+        private readonly TaskCompletionSource<int> _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Action<string>? Write { get; set; }
+
+        public int? ProcessId => null;
+
+        public Task<int> Completion => _exit.Task;
+
+        public void Kill() => _exit.TrySetResult(1);
+
+        public void Dispose() { }
     }
 
     [TestMethod]

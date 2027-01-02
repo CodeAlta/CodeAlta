@@ -435,7 +435,8 @@ internal sealed partial class RemoteSessionHost
         {
             return new SessionRuntimeCurrentState(state.RuntimeInstanceId, sessionId, false,
                 new SessionRuntimeCurrentEntry(generation, false, false, state.ActiveRunId, state.QueueDrainInProgress, provider, provider, summary?.ModelId,
-                    null, null, null) { PromptSuggestion = suggestion, PromptSuggestionRunId = suggestionRunId });
+                    null, null, null)
+                { PromptSuggestion = suggestion, PromptSuggestionRunId = suggestionRunId, BackgroundTasks = ToBackgroundTasks(state.BackgroundTasks) });
         }
 
         return new SessionRuntimeCurrentState(state.RuntimeInstanceId, sessionId, false, null)
@@ -444,6 +445,12 @@ internal sealed partial class RemoteSessionHost
             PromptSuggestionRunId = suggestionRunId,
         };
     }
+
+    // A state this computer does not know reads as completed, which the window lists for a job only.
+    private static IReadOnlyList<SessionRuntimeBackgroundTask> ToBackgroundTasks(IReadOnlyList<FleetBackgroundTask>? tasks)
+        => tasks is null ? [] : [.. tasks.Select(static task => new SessionRuntimeBackgroundTask(task.TaskId, task.Kind, task.Description, task.ToolCallId, task.StartedAt,
+            task.State switch { "running" => null, "failed" => AgentBackgroundTaskOutcome.Failed, "stopped" => AgentBackgroundTaskOutcome.Stopped, _ => AgentBackgroundTaskOutcome.Completed })
+        { IsJob = task.IsJob, ExitCode = task.ExitCode, EndedAt = task.EndedAt })];
 
     /// <inheritdoc />
     /// <remarks>The scope the page names is the one of this window; the node checks its own.</remarks>

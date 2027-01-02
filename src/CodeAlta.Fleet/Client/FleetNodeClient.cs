@@ -739,6 +739,16 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
         => CallAsync(FleetNodeMethods.SessionsAbort, parameters, FleetNodeJsonContext.Default.FleetAbortParams,
             FleetNodeJsonContext.Default.FleetCommandResult, retryKey ?? NewRetryKey(), cancellationToken);
 
+    /// <summary>Stops one thing a session does in the background.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="taskId">The task, as <see cref="FleetSessionState.BackgroundTasks"/> names it.</param>
+    /// <param name="cancellationToken">Cancels the call; the node may still stop the task.</param>
+    /// <returns><c>ok</c>, <c>unavailable</c> when nothing of that id goes on, or <c>closed</c>.</returns>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public Task<FleetCommandResult> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken = default)
+        => CallAsync(FleetNodeMethods.SessionsTaskStop, new FleetStopTaskParams(sessionId, taskId), FleetNodeJsonContext.Default.FleetStopTaskParams,
+            FleetNodeJsonContext.Default.FleetCommandResult, null, cancellationToken);
+
     /// <summary>Deletes an idle session of the node with its history; never its project or files.</summary>
     /// <param name="parameters">The session and the title the caller showed.</param>
     /// <param name="retryKey">The retry key of the command; null for a new key.</param>

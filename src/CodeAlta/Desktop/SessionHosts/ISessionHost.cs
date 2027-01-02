@@ -1,7 +1,7 @@
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
-using CodeAlta.Orchestration.Jobs;
+using CodeAlta.Desktop.Rpc;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.SessionHosts;
@@ -190,13 +190,16 @@ internal interface ISessionHost
     /// <summary>Cancels a question of a provider by its exact handle; false when the host no longer holds it.</summary>
     ValueTask<bool> CancelUserInputAsync(SessionOwnedUserInputHandle handle, CancellationToken cancellationToken);
 
-    /// <summary>Finds a background job of a session; null when the session has no job with that identifier.</summary>
-    SessionJob? FindJob(string sessionId, string jobId);
+    /// <summary>
+    /// Reads the command and execution context of a background job of a session; null when the session has no job with
+    /// that identifier, or its host cannot be asked.
+    /// </summary>
+    Task<BackgroundJobDetails?> ReadJobAsync(string sessionId, string jobId, CancellationToken cancellationToken);
 
     /// <summary>Observes what a background job of a session writes.</summary>
     IAsyncEnumerable<RuntimeToolOutputUpdate> ObserveJobOutputAsync(string sessionId, string jobId, CancellationToken cancellationToken);
 
-    /// <summary>Stops a background task a provider runs for a session; returns the status of the request.</summary>
+    /// <summary>Stops a background task of a session: a job, a script or a task of its provider; returns the status of the request.</summary>
     Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken);
 
     /// <summary>Reads the providers an idle session can switch to and the exact state identities the switch is bound to.</summary>

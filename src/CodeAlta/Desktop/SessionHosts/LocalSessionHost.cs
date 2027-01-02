@@ -2,8 +2,8 @@ using System.Collections.Immutable;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Desktop.Rpc;
 using CodeAlta.Orchestration.Hosting;
-using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.SessionHosts;
@@ -182,8 +182,8 @@ internal sealed class LocalSessionHost : ISessionHost
         => Runtime.Permissions.CancelOwnedUserInputAsync(handle, cancellationToken);
 
     /// <inheritdoc />
-    public SessionJob? FindJob(string sessionId, string jobId)
-        => Runtime.Jobs.Get(jobId) is { } job && string.Equals(job.SessionId, sessionId, StringComparison.OrdinalIgnoreCase) ? job : null;
+    public Task<BackgroundJobDetails?> ReadJobAsync(string sessionId, string jobId, CancellationToken cancellationToken)
+        => Task.FromResult(BackgroundJobDetails.Of(Runtime.Jobs, sessionId, jobId));
 
     /// <inheritdoc />
     public IAsyncEnumerable<RuntimeToolOutputUpdate> ObserveJobOutputAsync(string sessionId, string jobId, CancellationToken cancellationToken)

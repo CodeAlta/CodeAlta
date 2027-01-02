@@ -512,6 +512,8 @@ public sealed partial class FleetNodeService : IAsyncDisposable
             FleetNodeJsonContext.Default.FleetCommandResult, SteerAsync);
         On(caller, FleetNodeMethods.SessionsAbort, Access.Drive, FleetNodeJsonContext.Default.FleetAbortParams,
             FleetNodeJsonContext.Default.FleetCommandResult, AbortAsync);
+        On(caller, FleetNodeMethods.SessionsTaskStop, Access.Drive, FleetNodeJsonContext.Default.FleetStopTaskParams,
+            FleetNodeJsonContext.Default.FleetCommandResult, StopTaskAsync);
         // A device that may start sessions here may delete the ones it sees (RequireOwnSession limits a team member to their own).
         On(caller, FleetNodeMethods.SessionsDelete, Access.Start, FleetNodeJsonContext.Default.FleetDeleteSessionParams,
             FleetNodeJsonContext.Default.FleetDeleteSessionResult, DeleteSessionAsync);

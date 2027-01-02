@@ -402,6 +402,17 @@ public sealed partial class FleetNodeService
         return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, () => StopScriptChildAsync(id, operation, cancellationToken)).ConfigureAwait(false);
     }
 
+    // Stopped as the window of this machine stops it, whatever the session does: a job, a script or a task of its provider.
+    private async Task<FleetCommandResult> StopTaskAsync(FleetNodeCall call, FleetStopTaskParams parameters, CancellationToken cancellationToken)
+    {
+        var sessionId = await RequireRemoteSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(parameters.TaskId) || parameters.TaskId.Length > 64)
+            throw new FleetException(FleetErrorCodes.InvalidParams, null, "A background task is named by its id.");
+        var status = await _host.Commands.StopBackgroundTaskAsync(sessionId, parameters.TaskId, CancellationToken.None).ConfigureAwait(false);
+        if (status == "ok") LogInfo($"{Capitalized(Who(call))} stopped a background task of the session {sessionId}.");
+        return new FleetCommandResult(status);
+    }
+
     private async Task<FleetCommandResult> AbortPersonAsync(string retryKey, FleetAbortParams parameters, CancellationToken cancellationToken)
     {
         var sessionId = await RequireRemoteSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);

@@ -301,8 +301,20 @@ public sealed partial class FleetNodeService
         {
             PromptSuggestion = suggestion,
             PromptSuggestionRunId = suggestion is not null && IsSuggestionRunId(runId) ? runId : null,
+            BackgroundTasks = state.Entry is { BackgroundTasks.Count: > 0 } busy ? [.. busy.BackgroundTasks.Take(MaximumBackgroundTasks).Select(ToBackgroundTask)] : null,
         };
     }
+
+    // As many as a desktop shows: the tasks of the provider and the jobs of the session.
+    private const int MaximumBackgroundTasks = 24;
+    private const int MaximumTaskDescription = 512;
+
+    private static FleetBackgroundTask ToBackgroundTask(SessionRuntimeBackgroundTask task)
+        => new(task.TaskId, task.Kind,
+            task.Description is { Length: > MaximumTaskDescription } described ? described[..MaximumTaskDescription] : task.Description,
+            task.ToolCallId is { } call ? RuntimeDisplayProjection.CompactIdentifier(call) : null, task.StartedAt,
+            task.Outcome switch { null => "running", AgentBackgroundTaskOutcome.Failed => "failed", AgentBackgroundTaskOutcome.Stopped => "stopped", _ => "completed" })
+        { IsJob = task.IsJob, ExitCode = task.ExitCode, EndedAt = task.EndedAt };
 
     // The run of a suggestion as the desktop's runtime state takes an identity (SessionRuntimeStateRpc): trimmed, not blank,
     // at most 256 characters, without control characters or a broken surrogate pair. Another one is left out, never cut: the

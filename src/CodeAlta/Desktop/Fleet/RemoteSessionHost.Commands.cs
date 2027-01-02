@@ -1,17 +1,18 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.LiveTool;
-using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Fleet;
@@ -30,6 +31,7 @@ internal sealed partial class RemoteSessionHost
     internal const string MachineOfflineCode = "machine_offline";
 
     private static readonly TimeSpan OperationWait = TimeSpan.FromSeconds(30);
+    private const int MaximumJobOutputBytes = 256 * 1024;
     private readonly ConcurrentDictionary<string, OwnedSessionCommandReceipt> _receipts = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<string> _receiptOrder = new();
     // The identity of this host's view of the runtime of the node, which the handles of asks and requests carry.
@@ -381,15 +383,112 @@ internal sealed partial class RemoteSessionHost
     public ValueTask<bool> CancelUserInputAsync(SessionOwnedUserInputHandle handle, CancellationToken cancellationToken) => ValueTask.FromResult(false);
 
     /// <inheritdoc />
-    /// <remarks>The background jobs of a remote session are not listed across machines yet.</remarks>
-    public SessionJob? FindJob(string sessionId, string jobId) => null;
+    public async Task<BackgroundJobDetails?> ReadJobAsync(string sessionId, string jobId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await ReadJobRecordAsync("job.status", sessionId, jobId, cancellationToken).ConfigureAwait(false) is not { } job
+                || RecordText(job, "command") is not { } command || RecordText(job, "folder") is not { } folder) return null;
+            return new BackgroundJobDetails(jobId, RecordText(job, "title"), command, folder,
+                job.TryGetProperty("timeoutSeconds", out var timeout) && timeout.TryGetInt32(out var seconds) ? seconds : null);
+        }
+        catch (Exception exception) when (exception is FleetException or IOException or ObjectDisposedException or TimeoutException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     /// <inheritdoc />
-    public IAsyncEnumerable<RuntimeToolOutputUpdate> ObserveJobOutputAsync(string sessionId, string jobId, CancellationToken cancellationToken)
-        => AsyncEnumerable.Empty<RuntimeToolOutputUpdate>();
+    /// <remarks>
+    /// The node sends no output by itself: its end is read again whenever the job wrote more. An update continues the one
+    /// before when the read holds all of it; a read that starts further replaces what is shown.
+    /// </remarks>
+    public async IAsyncEnumerable<RuntimeToolOutputUpdate> ObserveJobOutputAsync(string sessionId, string jobId,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var shown = "";
+        long start = 0, written = -1;
+        var first = true;
+        while (true)
+        {
+            var running = true;
+            RuntimeToolOutputUpdate? update = null;
+            try
+            {
+                if (await ReadJobRecordAsync("job.status", sessionId, jobId, cancellationToken).ConfigureAwait(false) is not { } status) break;
+                running = RecordText(status, "state") == "running";
+                var total = status.TryGetProperty("outputCharacters", out var count) && count.TryGetInt64(out var characters) ? characters : 0;
+                // The state alone is read while the job is quiet: its output can be large.
+                if (total != written)
+                {
+                    if (await ReadJobRecordAsync("job.output", sessionId, jobId, cancellationToken).ConfigureAwait(false) is not { } output) break;
+                    // Without the end of its last line, which the next read may continue.
+                    var text = (RecordText(output, "text") ?? "").TrimEnd('\r', '\n');
+                    var cut = output.TryGetProperty("truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True;
+                    written = total;
+                    if (!first && text.StartsWith(shown, StringComparison.Ordinal))
+                    {
+                        if (text.Length > shown.Length)
+                            update = new(text[shown.Length..], start + shown.Length, Math.Max(total, start + text.Length), false, false);
+                    }
+                    else
+                    {
+                        // Past the end of what is shown, so that the window replaces it.
+                        start = first ? cut ? Math.Max(1, total - text.Length) : 0 : Math.Max(start + shown.Length + 1, total - text.Length);
+                        update = new(text, start, Math.Max(total, start + text.Length), true, false);
+                        first = false;
+                    }
+
+                    shown = text;
+                }
+            }
+            catch (Exception exception) when (exception is FleetConnectionClosedException or IOException or ObjectDisposedException or TimeoutException)
+            {
+                // The machine cannot be asked now: what is shown stays, and it is asked again.
+            }
+            catch (FleetException)
+            {
+                // The job is gone, or this computer may no longer read it.
+                break;
+            }
+
+            if (update is { } next) yield return next;
+            if (!running) break;
+            await Task.Delay(_options.JobOutputInterval, _time, cancellationToken).ConfigureAwait(false);
+            if (_stopToken.IsCancellationRequested) break;
+        }
+
+        yield return new(string.Empty, start + shown.Length, Math.Max(written, start + shown.Length), false, true);
+    }
+
+    // A record about a job of a session of the machine; null when the machine has none for it.
+    private async Task<JsonElement?> ReadJobRecordAsync(string read, string sessionId, string jobId, CancellationToken cancellationToken)
+    {
+        var result = await RequireClient().ReadSessionAsync(new FleetSessionReadParams(read, sessionId) { Arguments = [jobId], MaxBytes = MaximumJobOutputBytes },
+            cancellationToken).ConfigureAwait(false);
+        foreach (var record in result.Records)
+        {
+            if (record.ValueKind == JsonValueKind.Object && RecordText(record, "id") == jobId) return record;
+        }
+
+        return null;
+    }
+
+    private static string? RecordText(JsonElement record, string name)
+        => record.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     /// <inheritdoc />
-    public Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
+    public async Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await RequireClient().StopBackgroundTaskAsync(sessionId, taskId, cancellationToken).ConfigureAwait(false)).Status;
+        }
+        catch (Exception exception) when (exception is FleetException or IOException or ObjectDisposedException or TimeoutException or InvalidOperationException)
+        {
+            return "unavailable";
+        }
+    }
 
     /// <inheritdoc />
     public async Task<SessionHostProviderChoices> GetProviderSelectionAsync(string sessionId, CancellationToken cancellationToken)

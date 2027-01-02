@@ -196,7 +196,7 @@ public sealed class SessionHostRegistryTests
         var permissions = await new SessionPermissionsService(hosts, Epoch, static () => true)
             .ListAsync(new SessionPermissionsRequest(Epoch, SessionId), CancellationToken.None);
         var inputs = await new SessionUserInputService(hosts, Epoch, enabled: true).ListAsync(new UserInputListRequest(Epoch, SessionId), CancellationToken.None);
-        var job = new ToolCallsService(hosts, Epoch).ReadJob(new BackgroundJobDetailsRequest(Epoch, SessionId, SessionJobService.IdPrefix + "1"), CancellationToken.None);
+        var job = await new ToolCallsService(hosts, Epoch).ReadJobAsync(new BackgroundJobDetailsRequest(Epoch, SessionId, SessionJobService.IdPrefix + "1"), CancellationToken.None);
 
         Assert.AreEqual("read_failed", state.Status);
         Assert.AreEqual("ok", asks.Status);
@@ -210,7 +210,7 @@ public sealed class SessionHostRegistryTests
             $"ListAsks {SessionId}",
             $"ListPermissions {SessionId}",
             $"ListUserInputs {SessionId}",
-            $"FindJob {SessionId} {SessionJobService.IdPrefix}1",
+            $"ReadJob {SessionId} {SessionJobService.IdPrefix}1",
         }, local.Calls.ToArray());
     }
 
@@ -294,10 +294,10 @@ public sealed class SessionHostRegistryTests
             return ValueTask.FromResult(new SessionOwnedUserInputPage([], false));
         }
 
-        public SessionJob? FindJob(string sessionId, string jobId)
+        public Task<BackgroundJobDetails?> ReadJobAsync(string sessionId, string jobId, CancellationToken cancellationToken)
         {
-            Calls.Add($"FindJob {sessionId} {jobId}");
-            return null;
+            Calls.Add($"ReadJob {sessionId} {jobId}");
+            return Task.FromResult<BackgroundJobDetails?>(null);
         }
 
         public Task<OwnedWorkspaceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
