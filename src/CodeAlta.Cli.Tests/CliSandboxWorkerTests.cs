@@ -63,6 +63,7 @@ public sealed class CliSandboxWorkerTests
     {
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability().Refusal(SandboxNetwork.Hosts) is { } refusal) Assert.Inconclusive(refusal);
+        TestDesktop.RequireContainerAccess();
         var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "browser-" + Guid.NewGuid().ToString("N"))).FullName;
         try
         {
@@ -114,6 +115,7 @@ public sealed class CliSandboxWorkerTests
     {
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        TestDesktop.RequireContainerAccess();
         // Not in the temporary folder of the user, whose entries are too many for the sandbox to deny each of them: the
         // shell would not start in a folder below it.
         var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "worker-" + Guid.NewGuid().ToString("N")[..8])).FullName;
@@ -184,6 +186,7 @@ public sealed class CliSandboxWorkerTests
     {
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        TestDesktop.RequireContainerAccess();
         var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "output-" + Guid.NewGuid().ToString("N")[..8])).FullName;
         var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
         // A folder of CodeAlta, which holds its secrets and the sessions, as ~/.alta does.
@@ -298,6 +301,7 @@ public sealed class CliSandboxWorkerTests
     {
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        TestDesktop.RequireContainerAccess();
         if (!OperatingSystem.IsWindows()) Assert.Inconclusive("The commands of this test are those of PowerShell.");
         // They resolve a path one folder at a time from the root of the disk, which the sandbox can only list.
         var tools = new[] { "git", "node", "dotnet" }.Where(static program => OnPath(program + ".exe")).ToList();
@@ -348,6 +352,7 @@ public sealed class CliSandboxWorkerTests
     {
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        TestDesktop.RequireContainerAccess();
         var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "scratch-" + Guid.NewGuid().ToString("N")[..8])).FullName;
         var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
         var alta = Directory.CreateDirectory(Path.Combine(root, "alta")).FullName;
@@ -422,6 +427,7 @@ public sealed class CliSandboxWorkerTests
         if (!OperatingSystem.IsWindows()) Assert.Inconclusive("The crash dialogs of Windows.");
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        TestDesktop.RequireContainerAccess();
         var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "crash-" + Guid.NewGuid().ToString("N")[..8])).FullName;
         var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
         try

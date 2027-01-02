@@ -27,9 +27,9 @@ public sealed class SandboxWorkerTests
         var secret = Path.Combine(outside, "file");
         File.WriteAllText(secret, "original");
         await Assert.ThrowsExactlyAsync<IOException>(() => worker.Client.BrowserFileAsync(secret, project, null, default));
+        TestLinks.RequireSymbolicLinks();
         var link = Path.Combine(project, "link");
-        try { Directory.CreateSymbolicLink(link, outside); }
-        catch (UnauthorizedAccessException) { return; }
+        Directory.CreateSymbolicLink(link, outside);
         var escaped = Path.Combine(link, "file");
         await Assert.ThrowsExactlyAsync<IOException>(() => worker.Client.BrowserFileAsync(escaped, project, null, default));
         await Assert.ThrowsExactlyAsync<IOException>(() => worker.Client.BrowserFileAsync(escaped, project, bytes, default));

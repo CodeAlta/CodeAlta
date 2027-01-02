@@ -255,6 +255,7 @@ public sealed class ClaudeCodeSessionTests
         {
             ProviderKey = runtime.Descriptor.ProviderId.Value,
             WorkingDirectory = directory.Path,
+            ProjectInstructionsHandled = true,
             DisabledBuiltInTools = new HashSet<string>(["shell_command"], StringComparer.Ordinal),
             OnPermissionRequest = (_, _) => { asked++; return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); },
         });
@@ -3244,6 +3245,8 @@ public sealed class ClaudeCodeSessionTests
         {
             ProviderKey = runtime.Descriptor.ProviderId.Value,
             WorkingDirectory = directory.Path,
+            // The folders above a temporary one hold the instructions of whoever runs the tests: none is read.
+            ProjectInstructionsHandled = true,
             Model = model,
             ReasoningEffort = reasoningEffort,
             PermissionMode = permissionMode,
@@ -3257,6 +3260,8 @@ public sealed class ClaudeCodeSessionTests
         {
             ProviderKey = "claude-code",
             WorkingDirectory = directory.Path,
+            // As when the session was created: different instructions would tell it the conversation again.
+            ProjectInstructionsHandled = true,
             OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
         };
 

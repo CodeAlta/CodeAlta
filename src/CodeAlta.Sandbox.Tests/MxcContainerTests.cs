@@ -75,6 +75,7 @@ public sealed class MxcContainerTests
         // fatal ("unable to access '.git/config.worktree': Permission denied").
         var backend = new MxcSandboxBackend();
         if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        TestDesktop.RequireContainerAccess();
         using var temp = new TempTree();
         var project = temp.Folder("project");
         var host = SandboxHostDiscovery.Current(temp.Folder("data"), []);

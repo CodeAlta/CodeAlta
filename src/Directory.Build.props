@@ -11,10 +11,12 @@
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
   <!-- Every test project takes its time limits from TestTime: longer on CI, in one place (TestSupport/TestTime.cs),
-       and knows from TestLinks whether this process can create symbolic links. -->
+       knows from TestLinks whether this process can create symbolic links, and from TestDesktop whether a program
+       starts in an AppContainer on its desktop. -->
   <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/TestTime.cs" Link="TestSupport/TestTime.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/TestLinks.cs" Link="TestSupport/TestLinks.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)TestSupport/TestDesktop.cs" Link="TestSupport/TestDesktop.cs" />
     <Using Include="CodeAlta.Testing" />
   </ItemGroup>
 </Project>

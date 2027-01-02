@@ -17,11 +17,21 @@ public sealed class HealthSkillScriptTests
     public async Task TheReportScript_BuildsTheExample_AndRefusesABrokenReport()
     {
         using var temp = new TestTempDirectory();
+        // A copy outside the repository, as an installed skill is: the build files of the repository do not apply to it.
+        var skill = Path.Combine(temp.Path, "skill");
+        foreach (var file in Directory.EnumerateFiles(SkillRoot, "*", SearchOption.AllDirectories))
+        {
+            var copy = Path.Combine(skill, Path.GetRelativePath(SkillRoot, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(file, copy);
+        }
+
+        var scripts = Path.Combine(skill, "scripts");
         var example = File.ReadAllText(Path.Combine(SkillRoot, "assets", "example", "report.json"));
         var reportPath = Path.Combine(temp.Path, "report.json");
         File.WriteAllText(reportPath, example);
 
-        var built = await RunScriptAsync("build_report.cs", temp.Path);
+        var built = await RunScriptAsync(scripts, "build_report.cs", temp.Path);
 
         Assert.AreEqual(0, built.ExitCode, built.Output);
         var html = File.ReadAllText(Path.Combine(temp.Path, "index.html"));
@@ -34,7 +44,7 @@ public sealed class HealthSkillScriptTests
         broken["roadmap"]![0]!["items"]!.AsArray().Add(new JsonObject { ["finding"] = "F06" });
         File.WriteAllText(reportPath, broken.ToJsonString());
 
-        var refused = await RunScriptAsync("build_report.cs", temp.Path, "--check");
+        var refused = await RunScriptAsync(scripts, "build_report.cs", temp.Path, "--check");
 
         Assert.AreEqual(1, refused.ExitCode, refused.Output);
         StringAssert.Contains(refused.Output, "F06 is speculative");
@@ -46,18 +56,18 @@ public sealed class HealthSkillScriptTests
         empty.Remove("roadmap");
         File.WriteAllText(reportPath, empty.ToJsonString());
 
-        var nothingKept = await RunScriptAsync("build_report.cs", temp.Path, "--check");
+        var nothingKept = await RunScriptAsync(scripts, "build_report.cs", temp.Path, "--check");
 
         Assert.AreEqual(0, nothingKept.ExitCode, nothingKept.Output);
     }
 
-    private static async Task<(int ExitCode, string Output)> RunScriptAsync(string script, params string[] arguments)
+    private static async Task<(int ExitCode, string Output)> RunScriptAsync(string folder, string script, params string[] arguments)
     {
         // Run the script as managed code without restoring a native compiler just to publish it.
         var info = new ProcessStartInfo("dotnet", ["run", "-p:PublishAot=false", script, "--", .. arguments])
         {
             // As the skill says: from the folder of the scripts, so that no global.json of a reviewed project applies.
-            WorkingDirectory = Path.Combine(SkillRoot, "scripts"),
+            WorkingDirectory = folder,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,

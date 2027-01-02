@@ -45,7 +45,8 @@ public sealed record ProcessRunResult<T>(ProcessRunStatus Status, int ExitCode, 
 /// </summary>
 /// <remarks>
 /// A command gets nothing on its input unless it is given one, inherits no handle of this process but its standard
-/// ones, and ends with this process where the system can do that (Windows, Linux). Its two outputs are read together,
+/// ones, and ends with this process where the system can do that (Linux, and Windows but for an app of the Microsoft
+/// Store). Its two outputs are read together,
 /// so that it never waits on a full pipe. Its time limit covers its outputs too: a command that exited but left a
 /// process holding them is not waited for beyond it. When its time runs out or the caller cancels, it is ended with the
 /// processes it started.
@@ -54,6 +55,8 @@ public static class ProcessRunner
 {
     // How long the outputs of a command that was ended are still read: a process it left behind may hold them open.
     private static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(2);
+
+    private const int AccessDenied = 5; // ERROR_ACCESS_DENIED
 
     /// <summary>Runs a command with nothing on its input and returns the text of its two outputs.</summary>
     /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes a reader of the outputs says what is set on it.</param>
@@ -215,13 +218,25 @@ public static class ProcessRunner
     {
         startInfo.CreateNoWindow = true;
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) startInfo.KillOnParentExit = true;
+        // Without an input of its own a command would read the one of this process: the keys of a terminal.
+        ChildProcess StartChild() => hasInput
+            ? ChildProcess.Start(startInfo, ChildProcessStreams.All)
+            : ChildProcess.Start(startInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
+
         try
         {
             failure = null;
-            // Without an input of its own a command would read the one of this process: the keys of a terminal.
-            return hasInput
-                ? ChildProcess.Start(startInfo, ChildProcessStreams.All)
-                : ChildProcess.Start(startInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
+            try
+            {
+                return StartChild();
+            }
+            catch (Win32Exception exception) when (OperatingSystem.IsWindows() && exception.NativeErrorCode == AccessDenied)
+            {
+                // Windows refuses to start an app of the Microsoft Store (pwsh) in the job that would end it with this
+                // process: such a program is started without it.
+                startInfo.KillOnParentExit = false;
+                return StartChild();
+            }
         }
         catch (Exception exception) when (exception is Win32Exception or FileNotFoundException or DirectoryNotFoundException)
         {
