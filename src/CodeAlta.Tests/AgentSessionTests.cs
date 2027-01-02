@@ -421,7 +421,7 @@ public sealed partial class AgentSessionTests
         }
 
         await using var session = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], store,
-            new ScriptedTurnExecutor(Respond, Respond, Respond), CreateOptions(provider, project));
+            new ScriptedTurnExecutor(Respond, Respond, Respond), CreateOptions(provider, project, readsInstructionFiles: true));
         var observed = new List<AgentEvent>();
         using var subscription = session.Subscribe(observed.Add);
         _ = await session.GetHistoryAsync();
@@ -1657,6 +1657,7 @@ public sealed partial class AgentSessionTests
                 ProviderKey = provider.ProviderKey,
                 Model = "gpt-5.4",
                 WorkingDirectory = temp.Path,
+                ProjectInstructionsHandled = true,
                 OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
                 Tools =
                 [
@@ -1702,6 +1703,7 @@ public sealed partial class AgentSessionTests
                 ProviderKey = provider.ProviderKey,
                 Model = "gpt-5.4",
                 WorkingDirectory = temp.Path,
+                ProjectInstructionsHandled = true,
                 OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
             });
 
@@ -5454,6 +5456,7 @@ public sealed partial class AgentSessionTests
                 Model = "gpt-5.4",
                 ContextSize = 500,
                 WorkingDirectory = temp.Path,
+                ProjectInstructionsHandled = true,
                 OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
             });
 
@@ -6766,6 +6769,7 @@ public sealed partial class AgentSessionTests
             ProviderKey = provider.ProviderKey,
             Model = "gpt-5.4",
             WorkingDirectory = temp.Path,
+            ProjectInstructionsHandled = true,
             OnPermissionRequest = CreateOptions(provider, temp.Path).OnPermissionRequest,
             Tools = [tool],
         };
@@ -6940,6 +6944,7 @@ public sealed partial class AgentSessionTests
             ProviderKey = provider.ProviderKey,
             Model = "gpt-5.4",
             WorkingDirectory = temp.Path,
+            ProjectInstructionsHandled = true,
             OnPermissionRequest = CreateOptions(provider, temp.Path).OnPermissionRequest,
             Tools = [tool],
         };
@@ -7030,6 +7035,7 @@ public sealed partial class AgentSessionTests
             ProviderKey = provider.ProviderKey,
             Model = "gpt-5.4",
             WorkingDirectory = temp.Path,
+            ProjectInstructionsHandled = true,
             OnPermissionRequest = CreateOptions(provider, temp.Path).OnPermissionRequest,
             Tools = [cancelTool],
         };
@@ -7215,13 +7221,17 @@ public sealed partial class AgentSessionTests
             : shell.Trim();
     }
 
-    private static AgentSessionCreateOptions CreateOptions(ModelProviderRuntimeDescriptor provider, string workingDirectory)
+    // A session reads the instruction files of every folder above its working one. Those above a temporary folder are the
+    // files of whoever runs the tests (~/.claude/CLAUDE.md on Windows), which fill a small context: only a test of the
+    // instructions reads them.
+    private static AgentSessionCreateOptions CreateOptions(ModelProviderRuntimeDescriptor provider, string workingDirectory, bool readsInstructionFiles = false)
     {
         return new AgentSessionCreateOptions
         {
             ProviderKey = provider.ProviderKey,
             Model = "gpt-5.4",
             WorkingDirectory = workingDirectory,
+            ProjectInstructionsHandled = !readsInstructionFiles,
             OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
         };
     }

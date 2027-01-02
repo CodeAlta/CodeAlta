@@ -269,6 +269,8 @@ public sealed class SessionOptionsRuntimeTests
             {
                 GlobalRoot = temp.GlobalRoot,
                 CurrentProjectPath = temp.ProjectRoot,
+                // A home of its own: the instructions of whoever runs the tests may name the commands looked for here.
+                DiscoveryScope = new(temp.Home, temp.Root),
                 IsHeadless = true,
                 AutoApproveOwnedPermissions = true,
                 OwnedCommandReceiptCapacity = 32,
@@ -352,6 +354,7 @@ public sealed class SessionOptionsRuntimeTests
             Root = root;
             GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName;
             ProjectRoot = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            Home = Directory.CreateDirectory(Path.Combine(root, "home")).FullName;
         }
 
         public string Root { get; }
@@ -359,6 +362,8 @@ public sealed class SessionOptionsRuntimeTests
         public string GlobalRoot { get; }
 
         public string ProjectRoot { get; }
+
+        public string Home { get; }
 
         public static TempDirectory Create() => new(Path.Combine(Path.GetTempPath(), $"CodeAlta.Options.{Guid.NewGuid():N}"));
 
