@@ -635,20 +635,12 @@ public sealed class RemoteSessionHostTests
             localDeviceId: fixture.ViewerIdentity.DeviceId);
         host.Start();
         await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
-        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Remote session"), "create-1", token);
-        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
-        fixture.Provider.Turns.Enqueue(static (_, _) => Task.FromResult(new AgentTurnResponse
-        {
-            AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant,
-                [new AgentMessagePart.ToolCall("call-1", "no_such_tool", JsonDocument.Parse("{}").RootElement.Clone())]),
-        }));
-        var admission = host.AdmitSend(new OwnedTextSendRequest("send-1", created.SessionId, "Use a tool"), token);
-        await admission.Receipt!.Completion.WithinAsync(Patience, token);
+        var sessionId = await RunAToolAsync(fixture, host, token);
 
         using var watching = CancellationTokenSource.CreateLinkedTokenSource(token);
         watching.CancelAfter(Patience);
         RuntimeDisplayToolActivity live = default;
-        await foreach (var replacement in host.ObserveDisplayAsync(created.SessionId, watching.Token))
+        await foreach (var replacement in host.ObserveDisplayAsync(sessionId, watching.Token))
             if (replacement.Snapshot.Sessions.SelectMany(static session => session.ToolActivities).ToArray() is [var row, ..])
             {
                 live = row;
@@ -658,11 +650,64 @@ public sealed class RemoteSessionHostTests
         AgentActivityEvent? record = null;
         await WaitForAsync(async () =>
         {
-            var tail = await host.ReadTimelineTailAsync(created.SessionId, null, token);
+            var tail = await host.ReadTimelineTailAsync(sessionId, null, token);
             record = tail.Page!.Entries.Select(static entry => entry.Event).OfType<AgentActivityEvent>().FirstOrDefault(activity => activity.ActivityId == live.ActivityId);
             return record is not null;
         }, "the call in the timeline", token);
         Assert.AreEqual((record!.ProviderId.Value, record.RunId?.Value, record.ActivityId), (live.ProviderId, live.RunId, live.ActivityId));
+    }
+
+    // The page orders its live rows by their time, then by their order of publication: without them a tool call sits
+    // above the prompt that asked for it while the history loads.
+    [TestMethod]
+    public async Task RemoteHost_GivesALiveRowTheTimeAndTheOrderTheNodeGaveIt()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        var sessionId = await RunAToolAsync(fixture, host, token);
+
+        using var watching = CancellationTokenSource.CreateLinkedTokenSource(token);
+        watching.CancelAfter(Patience);
+        RuntimeDisplaySession live = default;
+        await foreach (var replacement in host.ObserveDisplayAsync(sessionId, watching.Token))
+            if (replacement.Snapshot.Sessions is [var session] && !session.ToolActivities.IsEmpty && session.Text.Any(static text => text.Kind == AgentContentKind.User))
+            {
+                live = session;
+                break;
+            }
+
+        var node = fixture.Host.RuntimeService.Display.GetSnapshot().Sessions.Single(session => session.SessionId == sessionId);
+        foreach (var row in live.Text)
+        {
+            var source = node.Text.Single(text => (text.RunId, text.ContentId, text.Kind) == (row.RunId, row.ContentId, row.Kind));
+            Assert.AreEqual((source.Timestamp, source.Sequence), (row.Timestamp, row.Sequence), $"The {row.Kind} text.");
+        }
+
+        foreach (var row in live.ToolActivities)
+        {
+            var source = node.ToolActivities.Single(tool => (tool.RunId, tool.ActivityId) == (row.RunId, row.ActivityId));
+            Assert.AreEqual((source.Timestamp, source.Sequence), (row.Timestamp, row.Sequence), "The tool call.");
+        }
+    }
+
+    // A session of the node whose prompt made the model call a tool; returns its id.
+    private static async Task<string> RunAToolAsync(FleetNodeFixture fixture, RemoteSessionHost host, CancellationToken token)
+    {
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Remote session"), "create-1", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        fixture.Provider.Turns.Enqueue(static (_, _) => Task.FromResult(new AgentTurnResponse
+        {
+            AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant,
+                [new AgentMessagePart.ToolCall("call-1", "no_such_tool", JsonDocument.Parse("{}").RootElement.Clone())]),
+        }));
+        var admission = host.AdmitSend(new OwnedTextSendRequest("send-1", created.SessionId, "Use a tool"), token);
+        await admission.Receipt!.Completion.WithinAsync(Patience, token);
+        return created.SessionId;
     }
 
     [TestMethod]
