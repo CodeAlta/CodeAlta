@@ -1117,7 +1117,7 @@ export function startMobile(window: Window & typeof globalThis) {
     $("attach").hidden = !ability.offers("attachments");
     if (readOnlyWas !== !!reason) padComposer();
     const typed = promptBox.value.trim().length > 0;
-    const state = composerView(busy, typed, !!view?.live?.canSteer, queueFirst, !!id && files.get(id).length > 0, !ability.local && ability.offers("attachments"));
+    const state = composerView(busy, typed, !!view?.live?.canSteer, queueFirst, !!id && files.get(id).length > 0);
     sendButton.hidden = state.primary === null;
     if (state.primary) face(sendButton, state.primary);
     queueButton.hidden = state.secondary === null;
@@ -1332,9 +1332,11 @@ export function startMobile(window: Window & typeof globalThis) {
     const id = composerFor, text = promptBox.value.trim();
     const ability = abilityFor(id);
     if (!ability.canDrive) return;
-    const held = id && (mode !== "steer" || !ability.local && ability.offers("attachments")) ? files.get(id) : [];
+    const held = id ? files.get(id) : [];
     if (!id || (!text && !held.length)) return;
-    if (hasImages(held) && sessionReadsImages(id) === false) { files.note(id, "This model does not read images."); return; }
+    // A steer goes to the model the session runs on, not to the one picked for its next turn.
+    const model = mode === "steer" ? choicesOf.get(id)?.current.model ?? undefined : undefined;
+    if (hasImages(held) && sessionReadsImages(id, model) === false) { files.note(id, "This model does not read images."); return; }
     const sent = held.length ? files.take(id) : held;
     const offered = promptSuggestionText(sessions.view(id)?.live?.suggestion);
     sendingPrompts.set(id, (sendingPrompts.get(id) ?? 0) + 1);
@@ -1553,10 +1555,10 @@ export function startMobile(window: Window & typeof globalThis) {
   let choice: Choice = { tier: null, provider: "", model: "", effort: "" };
   // Images go only to a model that says it reads them. A model that does not say is treated as one that does not.
   // Null until the choices are known: a photo picked then is kept and checked when they arrive.
-  function sessionReadsImages(id: string): boolean | null {
+  function sessionReadsImages(id: string, modelId: string | null = sessionShown(id).model): boolean | null {
     const choices = choicesOf.get(id);
     if (!choices || choices.error || choices.models.length === 0) return null;
-    return choices.models.find(model => model.id === sessionShown(id).model)?.imageInput === true;
+    return choices.models.find(model => model.id === modelId)?.imageInput === true;
   }
   // The permission mode of the new session; "" is the provider's.
   let newPermission = "";

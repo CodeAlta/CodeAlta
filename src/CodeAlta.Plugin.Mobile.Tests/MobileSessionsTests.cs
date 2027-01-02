@@ -734,7 +734,7 @@ public sealed class MobileSessionsTests
     }
 
     [TestMethod]
-    public async Task Prompt_SendsOrQueuesFilesWithThePrompt_AndNeverSteersThem()
+    public async Task Prompt_SendsSteersOrQueuesFilesWithThePrompt()
     {
         var saved = new List<string>();
         var alta = new FakeAlta()
@@ -766,10 +766,9 @@ public sealed class MobileSessionsTests
         Assert.AreEqual(true, (bool?)queued!["ok"]);
         CollectionAssert.AreEqual(new[] { "session", "queue", "a", "--stdin", "--attachments" }, alta.CallsOf("session queue").Single().Take(5).ToArray(), "A queued prompt keeps its files.");
 
-        var before = alta.Calls.Count;
-        Assert.AreEqual("Files are not steered into a turn: they go with Send or Queue.",
-            (string?)(await api.PromptAsync("a", new JsonObject { ["text"] = "x", ["mode"] = "steer", ["attachments"] = new JsonArray(Attachment("a.txt")) }, default))!["error"]);
-        Assert.AreEqual(before, alta.Calls.Count, "A steer with files is refused before alta is asked.");
+        var steered = await api.PromptAsync("a", new JsonObject { ["text"] = "Read this", ["mode"] = "steer", ["attachments"] = new JsonArray(Attachment("now.txt")) }, default);
+        Assert.AreEqual(true, (bool?)steered!["ok"]);
+        CollectionAssert.AreEqual(new[] { "session", "steer", "a", "--stdin", "--attachments" }, alta.CallsOf("session steer").Single().Take(5).ToArray(), "A steer takes its files into the turn.");
     }
 
     [TestMethod]

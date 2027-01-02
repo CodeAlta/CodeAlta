@@ -3859,6 +3859,47 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             .WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Steers an input whose attachments <see cref="PromptAttachmentInput"/> saved for it: the copies are removed when the
+    /// turn refuses the input, ends without taking it, or the input is taken back.
+    /// </summary>
+    /// <param name="session">The session whose turn is steered.</param>
+    /// <param name="options">The execution options of the session.</param>
+    /// <param name="steerOptions">The input and who steers it.</param>
+    /// <param name="copies">The saved items of the input; may be empty.</param>
+    /// <param name="cancellationToken">Stops the wait for the turn to accept the input.</param>
+    /// <returns>The run that took the input.</returns>
+    public async Task<AgentRunId> SteerWithCopiesAsync(SessionViewDescriptor session, SessionExecutionOptions options,
+        AgentSteerOptions steerOptions, IReadOnlyList<AgentInputItem> copies, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(steerOptions);
+        ArgumentNullException.ThrowIfNull(copies);
+        if (copies.Count == 0) return await SteerAsync(session, options, steerOptions, cancellationToken).ConfigureAwait(false);
+        Action discard = () => PromptAttachmentInput.DeleteCopies(copies);
+        var owned = new AgentSteerOptions
+        {
+            Input = steerOptions.Input,
+            ExpectedRunId = steerOptions.ExpectedRunId,
+            SourceSessionId = steerOptions.SourceSessionId,
+            Provenance = steerOptions.Provenance,
+            IsNonHumanCaller = steerOptions.IsNonHumanCaller,
+            IsRelayed = steerOptions.IsRelayed,
+            WithdrawalId = steerOptions.WithdrawalId,
+            NotTaken = steerOptions.NotTaken + discard,
+            Withdrawn = steerOptions.Withdrawn + discard,
+        };
+        try
+        {
+            return await SteerAsync(session, options, owned, cancellationToken).ConfigureAwait(false);
+        }
+        // A caller that stops waiting leaves the steer under way, and a retained one may still read the files.
+        catch (Exception failure) when (failure is not OperationCanceledException && !OwnedProviderEventForwarding.HasRetention(failure))
+        {
+            discard();
+            throw;
+        }
+    }
+
     private async Task<AgentRunId> SteerOwnedBodyAsync(SessionViewDescriptor session, SessionExecutionOptions options,
         AgentSteerOptions steerOptions, CancellationToken cancellationToken, Func<bool>? suppressed = null)
     {

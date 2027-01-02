@@ -74,7 +74,7 @@ A normal prompt:
 
 Prompt input is typed (`AgentInputItem`): text, images, files and directories (`@path` references, resolved by the
 host against the catalog root of the project when the send is admitted, as paths and line ranges, never file
-contents), and `HostContext` notes. Queue and steer take literal text. Desktop steering can also carry images
+contents), and `HostContext` notes. Queue and steer take literal text. A steer can also carry images
 and files. The running model determines image support and document conversion, not the selection for the next send.
 The run releases copies made for an unconsumed steer on withdrawal or abort.
 

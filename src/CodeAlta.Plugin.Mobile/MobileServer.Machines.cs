@@ -98,7 +98,7 @@ internal sealed partial class MobileServer
         }
         if (resource == "prompt")
             return await PromptBodyAsync(context.Request, body => UnsupportedAttachments(page!, body) ? Task.FromResult<JsonObject?>(UnsupportedFiles())
-                : page.Api.PromptAsync(id, body, cancellationToken, remote: machineId != MobileMachines.Local), cancellationToken).ConfigureAwait(false);
+                : page.Api.PromptAsync(id, body, cancellationToken), cancellationToken).ConfigureAwait(false);
         if (resource.StartsWith("queue/", StringComparison.Ordinal) && resource.EndsWith("/remove", StringComparison.Ordinal))
             return Json(await page.Api.UnqueueAsync(id, resource["queue/".Length..^"/remove".Length], cancellationToken).ConfigureAwait(false));
         if (resource.StartsWith("steer/", StringComparison.Ordinal) && resource.EndsWith("/withdraw", StringComparison.Ordinal))

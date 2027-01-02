@@ -21,19 +21,13 @@ test("a phone set to queue first makes Queue the primary action, and Steer the s
   assert.deepEqual(composerView(true, true, false, true), composerView(true, true, false));
 });
 
-test("a remote steer takes the files when the machine offers attachments", () => {
-  const remote = composerView(true, true, true, false, true, true);
-  assert.equal(remote.submit, "steer");
-  assert.match(remote.hint, /into this turn with the files/);
-});
-
-test("files held go with Queue while a turn runs, and a steer of the text leaves them for later", () => {
+test("files held go with Queue while a turn runs, or into the turn with the text of a steer", () => {
   assert.deepEqual(composerView(false, false, true, false, true), composerView(false, true, true), "idle, files alone are sent");
   assert.deepEqual(composerView(true, false, true, false, true), { primary: null, secondary: "queue", stop: true, hint: "Queue: the files go after this turn", submit: "queue" });
   assert.deepEqual(composerView(true, true, true, false, true),
-    { primary: "steer", secondary: "queue", stop: true, hint: "Steer: the text into this turn, the files wait · Queue: runs after this turn, with the files", submit: "steer" });
+    { primary: "steer", secondary: "queue", stop: true, hint: "Steer: into this turn with the files · Queue: runs after this turn, with the files", submit: "steer" });
   assert.deepEqual(composerView(true, true, true, true, true),
-    { primary: "queue", secondary: "steer", stop: true, hint: "Queue: runs after this turn, with the files · Steer: the text into this turn, the files wait", submit: "queue" });
+    { primary: "queue", secondary: "steer", stop: true, hint: "Queue: runs after this turn, with the files · Steer: into this turn with the files", submit: "queue" });
   assert.deepEqual(composerView(true, true, false, false, true), { primary: null, secondary: "queue", stop: true, hint: "Queue: runs after this turn, with the files", submit: "queue" });
 });
 

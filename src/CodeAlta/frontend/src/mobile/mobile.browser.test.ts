@@ -526,7 +526,7 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     const removeButton = await evaluate<{ width: number; height: number }>(`(() => { const r = document.querySelector("#attach-strip .attach-chip button").getBoundingClientRect(); return { width: r.width, height: r.height }; })()`);
     assert.ok(removeButton.width >= 44 && removeButton.height >= 44, `the remove button of a chip is a touch target of 44 px (${JSON.stringify(removeButton)})`);
 
-    // While a turn runs, files go with Queue, never into the turn: alone they can be queued, and a steer sends the text and leaves them.
+    // While a turn runs, files alone can be queued, and a steer takes them into the turn with the text.
     server.push({ id: "s1", projectId: "p1", live: "running", kind: "activity", line: null, at: new Date().toISOString(), activity: null, canSteer: true });
     await waitFor(`${shown("#queue")} && !(${shown("#send")})`, "Queue alone, for the files");
     assert.equal(await evaluate("document.getElementById('prompt').placeholder"), "Queue: the files go after this turn");
@@ -541,13 +541,22 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     assert.deepEqual(composerRow, { overflow: false, outside: [] }, "the composer row fits 390 px");
     await evaluate("document.getElementById('composer').requestSubmit()");
     await waitUntil(() => count("POST", "/api/sessions/s1/prompt") === prompts + 3, "the text steered");
-    assert.deepEqual(server.requests.filter(r => r.path === "/api/sessions/s1/prompt").at(-1)?.body, { text: "Look at the log too", mode: "steer" });
-    assert.equal(await evaluate(`document.querySelector("#attach-strip .attach-chip")?.textContent`), "again.txt", "the file waits");
+    const steeredFile = server.requests.filter(r => r.path === "/api/sessions/s1/prompt").at(-1)?.body as { text: string; mode: string; attachments?: { title: string }[] };
+    assert.deepEqual([steeredFile.text, steeredFile.mode, steeredFile.attachments?.map(file => file.title)], ["Look at the log too", "steer", ["again.txt"]]);
+    await waitFor(`document.getElementById("attach-strip").hidden`, "the steer took the file");
+    await evaluate(`(() => {
+      const input = document.getElementById("attach-input");
+      const data = new DataTransfer();
+      data.items.add(new File(["later"], "later.txt", { type: "text/plain" }));
+      input.files = data.files;
+      input.dispatchEvent(new Event("change"));
+    })()`);
+    await waitFor(`${shown("#queue")} && document.querySelector("#attach-strip .attach-chip")?.textContent === "later.txt"`, "a file to queue");
     await click("#queue");
     await waitUntil(() => count("POST", "/api/sessions/s1/prompt") === prompts + 4, "the file queued");
     const queuedFile = server.requests.filter(r => r.path === "/api/sessions/s1/prompt").at(-1)?.body as { text: string; mode: string; attachments?: { title: string }[] };
-    assert.deepEqual([queuedFile.text, queuedFile.mode, queuedFile.attachments?.map(file => file.title)], ["", "queue", ["again.txt"]]);
-    await waitFor(`[...document.querySelectorAll("#timeline > li.pending")].some(e => e.querySelector(".msg-label").textContent === "You · queued" && e.querySelector(".attach-chip")?.textContent === "again.txt")`, "the queued file in the timeline");
+    assert.deepEqual([queuedFile.text, queuedFile.mode, queuedFile.attachments?.map(file => file.title)], ["", "queue", ["later.txt"]]);
+    await waitFor(`[...document.querySelectorAll("#timeline > li.pending")].some(e => e.querySelector(".msg-label").textContent === "You · queued" && e.querySelector(".attach-chip")?.textContent === "later.txt")`, "the queued file in the timeline");
     server.push({ id: "s1", projectId: "p1", live: "idle", kind: "assistant", line: "Done.", at: new Date().toISOString(), activity: null, canSteer: false });
     await waitFor(`${shown("#send")} && document.getElementById("attach-strip").hidden`, "idle again, no file held");
 

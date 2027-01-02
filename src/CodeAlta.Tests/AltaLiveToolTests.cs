@@ -3296,8 +3296,8 @@ public sealed partial class AltaLiveToolTests
         await WaitUntilAsync(() => provider.SentOptions.Count == 2).ConfigureAwait(false);
         Assert.IsFalse(provider.SentOptions[1].Input.Items.OfType<AgentInputItem.Text>().Any(), "Spaces are not a prompt.");
 
-        var steered = await dispatcher.InvokeAsync(["session", "steer", sessionId, "--message", "now", "--attachments", path], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
-        Assert.AreNotEqual(AltaExitCodes.Success, steered.ExitCode, "A steer has no attachments: files are never steered into a turn.");
+        var idle = await dispatcher.InvokeAsync(["session", "steer", sessionId, "--message", "now", "--attachments", path], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Unsupported, idle.ExitCode, "No turn runs to steer the files into.");
         Assert.HasCount(2, provider.SentOptions);
         Assert.IsEmpty(provider.SteeredOptions);
 
@@ -3360,6 +3360,14 @@ public sealed partial class AltaLiveToolTests
 
         Assert.AreEqual(AltaExitCodes.Unsupported, refused.ExitCode, refused.Stdout);
         StringAssert.Contains(refused.Stdout, "session.running");
+
+        // A steer takes them into the turn that runs, as a copy of the session.
+        var steered = await dispatcher.InvokeAsync(["session", "steer", sessionId, "--message", "read this", "--attachments", path], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, steered.ExitCode, steered.Stdout + steered.Stderr);
+        var items = provider.SteeredOptions.Single().Input.Items;
+        Assert.AreEqual("read this", ((AgentInputItem.Text)items[0]).Value);
+        var file = (AgentInputItem.LocalFile)items[1];
+        Assert.AreEqual(("notes.txt", "hi"), (file.DisplayName, await File.ReadAllTextAsync(file.Path).ConfigureAwait(false)));
         blocker.TrySetResult();
         Assert.AreEqual(AltaExitCodes.Success, (await running.ConfigureAwait(false)).ExitCode);
     }
