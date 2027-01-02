@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -622,13 +623,55 @@ public sealed class RemoteSessionHostTests
         Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-kept", token).WithinAsync(Patience, token), "The model has it.");
     }
 
+    // The page shows a live row of a call until its window holds the record of that call: it knows them for one call
+    // by their provider, run and activity.
+    [TestMethod]
+    public async Task RemoteHost_NamesALiveToolRowAsTheJournalOfTheNodeNamesItsCall()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Remote session"), "create-1", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        fixture.Provider.Turns.Enqueue(static (_, _) => Task.FromResult(new AgentTurnResponse
+        {
+            AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant,
+                [new AgentMessagePart.ToolCall("call-1", "no_such_tool", JsonDocument.Parse("{}").RootElement.Clone())]),
+        }));
+        var admission = host.AdmitSend(new OwnedTextSendRequest("send-1", created.SessionId, "Use a tool"), token);
+        await admission.Receipt!.Completion.WithinAsync(Patience, token);
+
+        using var watching = CancellationTokenSource.CreateLinkedTokenSource(token);
+        watching.CancelAfter(Patience);
+        RuntimeDisplayToolActivity live = default;
+        await foreach (var replacement in host.ObserveDisplayAsync(created.SessionId, watching.Token))
+            if (replacement.Snapshot.Sessions.SelectMany(static session => session.ToolActivities).ToArray() is [var row, ..])
+            {
+                live = row;
+                break;
+            }
+
+        AgentActivityEvent? record = null;
+        await WaitForAsync(async () =>
+        {
+            var tail = await host.ReadTimelineTailAsync(created.SessionId, null, token);
+            record = tail.Page!.Entries.Select(static entry => entry.Event).OfType<AgentActivityEvent>().FirstOrDefault(activity => activity.ActivityId == live.ActivityId);
+            return record is not null;
+        }, "the call in the timeline", token);
+        Assert.AreEqual((record!.ProviderId.Value, record.RunId?.Value, record.ActivityId), (live.ProviderId, live.RunId, live.ActivityId));
+    }
+
     [TestMethod]
     public void ToReplacement_KeepsTheTextsToolsAndLifecycleOfTheNode()
     {
         var display = new FleetSessionDisplay("w", "s", 7, 5, true, false, new FleetDisplayLifecycle("RunSubmitted", "run-1", null), 2, null, null,
             [new FleetDisplayText("run-1", "c1", "Assistant", "Hi", false, false) { ClientRequestId = "fleet:me:key-1" }, new FleetDisplayText("run-1", "c2", "NoSuchKind", "?", true, false),
                 new FleetDisplayText("run-0", "c0", "Assistant", "An earlier run", true, false)],
-            [new FleetDisplayTool("a1", "run-1", "Started", "shell")]);
+            [new FleetDisplayTool("a1", "run-1", "Started", "shell") { ProviderId = "scripted" }]);
 
         var first = RemoteSessionHost.ToReplacement(Guid.NewGuid(), display, initial: true, "fleet:me:");
         var next = RemoteSessionHost.ToReplacement(first.Snapshot.Epoch, display, initial: false);
@@ -642,7 +685,7 @@ public sealed class RemoteSessionHostTests
         Assert.AreEqual(1, session.Text.Length, "A kind this version does not know, and the texts of earlier runs, are left out.");
         Assert.AreEqual(AgentContentKind.Assistant, session.Text[0].Kind);
         Assert.AreEqual("key-1", session.Text[0].ClientRequestId, "A text of a prompt of this device has the key the page gave it.");
-        Assert.AreEqual("shell", session.ToolActivities.Single().Name);
+        Assert.AreEqual(("shell", "scripted"), (session.ToolActivities.Single().Name, session.ToolActivities.Single().ProviderId));
         Assert.AreEqual(SessionLifecycleEventKind.RunSubmitted, session.Lifecycle?.Kind);
         Assert.AreEqual(2, session.QueuedPromptCount);
     }

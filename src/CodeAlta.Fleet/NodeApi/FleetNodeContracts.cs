@@ -734,7 +734,11 @@ public sealed record FleetDisplayText(string? RunId, string ContentId, string Ki
 /// <param name="RunId">Its run.</param>
 /// <param name="Phase">Its phase.</param>
 /// <param name="Name">The name of the tool.</param>
-public sealed record FleetDisplayTool(string ActivityId, string? RunId, string Phase, string? Name);
+public sealed record FleetDisplayTool(string ActivityId, string? RunId, string Phase, string? Name)
+{
+    /// <summary>Gets the provider of the call, as the journal records it; null from an older node.</summary>
+    public string? ProviderId { get; init; }
+}
 
 /// <summary>
 /// The payload of a <c>session.display</c> event: a full replacement of the live display of a session, never a delta.

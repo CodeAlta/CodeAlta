@@ -409,7 +409,7 @@ internal sealed partial class RemoteSessionHost
         {
             if (run is not null && tool.RunId != run) continue;
             if (!Enum.TryParse<AgentActivityPhase>(tool.Phase, out var phase)) continue;
-            tools.Add(new RuntimeDisplayToolActivity("fleet", tool.RunId, tool.ActivityId, phase, tool.Name, false));
+            tools.Add(new RuntimeDisplayToolActivity(tool.ProviderId ?? "fleet", tool.RunId, tool.ActivityId, phase, tool.Name, false));
         }
 
         RuntimeDisplayLifecycle? lifecycle = display.Lifecycle is { } life && Enum.TryParse<SessionLifecycleEventKind>(life.Kind, out var lifeKind)
