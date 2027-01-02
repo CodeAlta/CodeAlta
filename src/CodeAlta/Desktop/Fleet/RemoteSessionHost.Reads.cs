@@ -391,8 +391,9 @@ internal sealed partial class RemoteSessionHost
 
     internal static RuntimeDisplayReplacement ToReplacement(Guid epoch, FleetSessionDisplay display, bool initial, string? ownKey = null)
     {
-        // The display of the node keeps the texts of earlier runs, without their times: the page shows what it does not
-        // find in the loaded timeline after it, so only the run of the session now (the one updated last) is given.
+        // The display of the node keeps the texts of earlier runs. The page shows what it does not find in the loaded
+        // timeline beside it (after it for an older node, which sends no times), so only the run of the session now (the
+        // one updated last) is given.
         var run = display.Lifecycle?.RunId ?? display.Text.LastOrDefault(static text => text.RunId is not null)?.RunId;
         var texts = ImmutableArray.CreateBuilder<RuntimeDisplayText>(display.Text.Count);
         foreach (var text in display.Text)
@@ -401,7 +402,7 @@ internal sealed partial class RemoteSessionHost
             if (!Enum.TryParse<AgentContentKind>(text.Kind, out var kind)) continue;
             // A prompt this device sent is known to the page by its own key: the echo it shows is then the same message.
             var key = text.ClientRequestId is { } recorded && ownKey is not null && recorded.StartsWith(ownKey, StringComparison.Ordinal) ? recorded[ownKey.Length..] : text.ClientRequestId;
-            texts.Add(new RuntimeDisplayText(text.RunId, text.ContentId, kind, text.Text, text.IsComplete, text.IsTruncated, false) { ClientRequestId = key });
+            texts.Add(new RuntimeDisplayText(text.RunId, text.ContentId, kind, text.Text, text.IsComplete, text.IsTruncated, false) { ClientRequestId = key, Timestamp = text.Timestamp, Sequence = text.Sequence });
         }
 
         var tools = ImmutableArray.CreateBuilder<RuntimeDisplayToolActivity>(display.Tools.Count);
@@ -409,7 +410,7 @@ internal sealed partial class RemoteSessionHost
         {
             if (run is not null && tool.RunId != run) continue;
             if (!Enum.TryParse<AgentActivityPhase>(tool.Phase, out var phase)) continue;
-            tools.Add(new RuntimeDisplayToolActivity("fleet", tool.RunId, tool.ActivityId, phase, tool.Name, false));
+            tools.Add(new RuntimeDisplayToolActivity(tool.ProviderId ?? "fleet", tool.RunId, tool.ActivityId, phase, tool.Name, false) { Timestamp = tool.Timestamp, Sequence = tool.Sequence });
         }
 
         RuntimeDisplayLifecycle? lifecycle = display.Lifecycle is { } life && Enum.TryParse<SessionLifecycleEventKind>(life.Kind, out var lifeKind)

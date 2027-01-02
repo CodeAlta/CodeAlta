@@ -180,6 +180,10 @@ refuses the call; a client never falls back to running it as the person.
   ([security](security-and-privacy.md)). A machine without the feature is listed with "update CodeAlta on this machine";
   nothing is mapped onto history for it.
 
+**`sessions.watch`** gives each text and tool call of its display a time and a sequence, by which a viewer orders them,
+and names the provider of each call, which a viewer needs to match the call to its record in the history. An older node
+can send none of them: its rows then show out of order, and its calls a second time.
+
 **`sessions.upload`** requires `drive` and the `attachments` feature. A file has one retry key and ordered offsets, with
 up to 3 MiB of base64url per piece. Only the complete, validated copy is saved beside the session. Its receipt resolves
 the reference for that caller and session only. Send, queue and steer take up to 64 references (16 MiB in total), never

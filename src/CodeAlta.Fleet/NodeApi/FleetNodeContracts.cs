@@ -727,6 +727,12 @@ public sealed record FleetDisplayText(string? RunId, string ContentId, string Ki
 {
     /// <summary>Gets the retry key of the prompt of a user message, as the node recorded it (<c>fleet:&lt;device&gt;:&lt;key&gt;</c> for a device's); null for other texts.</summary>
     public string? ClientRequestId { get; init; }
+
+    /// <summary>Gets when the text started, on the clock of the node, as its journal records times; null from an older node.</summary>
+    public DateTimeOffset? Timestamp { get; init; }
+
+    /// <summary>Gets the place of the text in the order the display of the node published its rows; 0 from an older node.</summary>
+    public long Sequence { get; init; }
 }
 
 /// <summary>A tool call of the live display.</summary>
@@ -734,7 +740,17 @@ public sealed record FleetDisplayText(string? RunId, string ContentId, string Ki
 /// <param name="RunId">Its run.</param>
 /// <param name="Phase">Its phase.</param>
 /// <param name="Name">The name of the tool.</param>
-public sealed record FleetDisplayTool(string ActivityId, string? RunId, string Phase, string? Name);
+public sealed record FleetDisplayTool(string ActivityId, string? RunId, string Phase, string? Name)
+{
+    /// <summary>Gets the provider of the call, as the journal records it; null from an older node.</summary>
+    public string? ProviderId { get; init; }
+
+    /// <summary>Gets when the call was first reported, on the clock of the node; null from an older node.</summary>
+    public DateTimeOffset? Timestamp { get; init; }
+
+    /// <summary>Gets the place of the call in the order the display of the node published its rows; 0 from an older node.</summary>
+    public long Sequence { get; init; }
+}
 
 /// <summary>
 /// The payload of a <c>session.display</c> event: a full replacement of the live display of a session, never a delta.
