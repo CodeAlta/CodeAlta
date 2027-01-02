@@ -1428,6 +1428,8 @@ public sealed class ArtifactsRpcTests
     [TestMethod]
     public async Task ATrustTakenBack_ClosesEveryViewOfTheCopy_ByWhicheverPathItIsNamed_AndTheOneThatIsOpeningThen()
     {
+        TestLinks.RequireSymbolicLinks();
+
         // A copy that came from outside and asks for the network, and another way to its folder: a link to the folder above it.
         var installed = Artifact(Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report"), "Report", network: "https://cdn.example.com", code: true);
         Directory.CreateSymbolicLink(Path.Combine(_root, "alias"), Path.GetDirectoryName(installed)!);
