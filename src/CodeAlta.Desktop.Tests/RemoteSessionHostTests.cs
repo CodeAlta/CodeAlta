@@ -625,8 +625,12 @@ public sealed class RemoteSessionHostTests
         Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-kept", token).WithinAsync(Patience, token), "The model has it.");
     }
 
+    // A job is the host's: it goes on for a session whether or not the runtime holds an attachment of it, as it holds
+    // none for a session that was detached once idle, or not opened since the application started.
     [TestMethod]
-    public async Task RemoteHost_ListsTheBackgroundJobOfASession_FollowsWhatItWrites_AndStopsIt()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task RemoteHost_ListsTheBackgroundJobOfASession_FollowsWhatItWrites_AndStopsIt(bool attached)
     {
         var token = TestContext.CancellationToken;
         await using var fixture = await FleetNodeFixture.StartWithReadsAsync(token);
@@ -639,6 +643,25 @@ public sealed class RemoteSessionHostTests
         var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Prompt: "Start", Selection: new FleetModelSelection("scripted", ScriptedFleetProvider.Model)),
             "jobs-1", token);
         Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        // The first turn ends before anything else: a session detached while its prompt is still sent would be attached again.
+        await WaitForAsync(async () => (await host.ReadTimelineTailAsync(created.SessionId, null, token)).Page!.Entries
+            .Any(static entry => entry.Event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant }), "the answer of the first turn", token);
+        await WaitForAsync(async () => (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry is { ActiveRunId: null }, "the first turn to end", token);
+        if (!attached) Assert.IsTrue(await fixture.Host.RuntimeService.DetachRuntimeSessionAsync(created.SessionId, token));
+        var registry = new SessionHostRegistry(new SessionHostRegistryTests.RecordingSessionHost(null));
+        registry.TakeMembership().Add(host);
+        // What the two windows read: the one of the machine that runs the session, and the one that views it.
+        var epoch = Guid.NewGuid().ToString("D");
+        SessionRuntimeStateService[] windows = [new(fixture.Host.RuntimeService, epoch), new(registry, epoch)];
+        async Task<SessionRuntimeBackgroundTaskResponse> ShownAsync(SessionRuntimeStateService window)
+        {
+            var read = await window.CurrentAsync(new(epoch, created.SessionId), token);
+            Assert.AreEqual(("ok", attached), (read.Status, read.Entry is not null));
+            var tasks = read.Entry?.BackgroundTasks ?? read.BackgroundTasks ?? [];
+            Assert.HasCount(1, tasks);
+            return tasks[0];
+        }
+
         var command = new HeldCommand();
         var jobs = fixture.Host.RuntimeService.Jobs;
         var job = jobs.Start(new()
@@ -648,8 +671,17 @@ public sealed class RemoteSessionHostTests
         }).Job!;
         command.Write!("first\n");
 
-        var task = (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry!.BackgroundTasks.Single();
-        Assert.AreEqual((job.Id, "command", "Build", true, null), (task.TaskId, task.Kind, task.Description, task.IsJob, task.Outcome));
+        foreach (var window in windows)
+        {
+            var task = await ShownAsync(window);
+            Assert.AreEqual((job.Id, "command", "Build", true, "running"), (task.TaskId, task.Kind, task.Description, task.IsJob, task.State));
+        }
+
+        // A refresh of the marks of the rows reads the saved session instead.
+        var listed = host.Listing.Sessions.Single(session => session.Id == created.SessionId);
+        var observed = await fixture.Host.RuntimeService.ObserveOwnedStateAsync(created.SessionId, listed.CreatedAt, "global", null, null, token);
+        Assert.AreEqual(("ok", job.Id), (observed.Status, (observed.State!.Entry?.BackgroundTasks ?? observed.State.BackgroundTasks).Single().TaskId));
+
         var details = await host.ReadJobAsync(created.SessionId, job.Id, token);
         Assert.AreEqual(("npm run build", fixture.Root), (details?.Command, details?.WorkingDirectory));
         Assert.IsNull(await host.ReadJobAsync("another-session", job.Id, token));
@@ -670,8 +702,7 @@ public sealed class RemoteSessionHostTests
         Assert.AreEqual("ok", await host.StopBackgroundTaskAsync(created.SessionId, job.Id, token));
 
         while (!output.Current.IsComplete) Assert.IsTrue(await output.MoveNextAsync().AsTask().WithinAsync(Patience, token));
-        var stopped = (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry!.BackgroundTasks.Single();
-        Assert.AreEqual(AgentBackgroundTaskOutcome.Stopped, stopped.Outcome);
+        foreach (var window in windows) Assert.AreEqual("stopped", (await ShownAsync(window)).State);
     }
 
     // A command that goes on until it is killed.

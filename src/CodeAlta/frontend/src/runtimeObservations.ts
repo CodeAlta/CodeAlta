@@ -88,7 +88,7 @@ export function projectRuntimeObservation(reply: SessionRuntimeScopedResponse): 
       : entry.activeRunId ? "Observed active run" : entry.queueDrainInProgress ? "Observed queue drain" : "Observed attached · no active run";
   return { label, epoch: reply.hostEpoch, runtime: state.runtimeInstanceId, attachment: entry?.attachmentGeneration,
     running: !!entry?.activeRunId && !entry.isRetiring && !entry.isTerminated,
-    background: runningBackgroundTasks(backgroundTasks(entry)).length,
+    background: runningBackgroundTasks(backgroundTasks(entry ?? state)).length,
     activity: validActivity(entry?.activity) ? entry.activity : undefined,
     details: `${label}. Observed ${new Date().toISOString()}; may already be stale, not liveness/finality or command authority. Runtime ${state.runtimeInstanceId}; attachment ${entry?.attachmentGeneration ?? "absent"}; run ${entry?.activeRunId ?? "absent"}; transition ${state.coordinatorTransitionInProgress}; retiring ${entry?.isRetiring ?? "unknown"}; terminated ${entry?.isTerminated ?? "unknown"}; queue drain ${entry?.queueDrainInProgress ?? "unknown"}.` };
 }

@@ -296,12 +296,13 @@ public sealed partial class FleetNodeService
         var suggestion = _host.RuntimeService.ShowsPromptSuggestions && _configStore.LoadGlobalPromptSuggestions()
             ? AgentPromptSuggestionEvent.Normalize(text)
             : null;
+        var tasks = state.Entry?.BackgroundTasks ?? state.BackgroundTasks;
         return new FleetSessionState(sessionId, state.RuntimeInstanceId, state.Entry?.AttachmentGeneration, state.Entry?.ActiveRunId,
             state.Entry?.QueueDrainInProgress ?? false)
         {
             PromptSuggestion = suggestion,
             PromptSuggestionRunId = suggestion is not null && IsSuggestionRunId(runId) ? runId : null,
-            BackgroundTasks = state.Entry is { BackgroundTasks.Count: > 0 } busy ? [.. busy.BackgroundTasks.Take(MaximumBackgroundTasks).Select(ToBackgroundTask)] : null,
+            BackgroundTasks = tasks.Count > 0 ? [.. tasks.Take(MaximumBackgroundTasks).Select(ToBackgroundTask)] : null,
         };
     }
 

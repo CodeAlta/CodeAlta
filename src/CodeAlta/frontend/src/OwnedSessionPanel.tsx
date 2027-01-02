@@ -588,7 +588,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // changes nothing of it, so that what follows it is not shown again every second.
   const [background, setBackground] = useState<readonly BackgroundTask[]>([]);
   useEffect(() => {
-    const read = invalidEpoch || runtimeState?.kind !== "ready" ? [] : backgroundTasks(runtimeState.snapshot.entry);
+    const read = invalidEpoch || runtimeState?.kind !== "ready" ? [] : backgroundTasks(runtimeState.snapshot.entry ?? runtimeState.snapshot);
     setBackground(current => sameBackgroundTasks(current, read) ? current : read);
   }, [runtimeState, invalidEpoch]);
   // Remote Control: what the runtime state says, and meanwhile what the host answered when it was turned on or off.

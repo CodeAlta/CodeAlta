@@ -443,6 +443,7 @@ internal sealed partial class RemoteSessionHost
         {
             PromptSuggestion = suggestion,
             PromptSuggestionRunId = suggestionRunId,
+            BackgroundTasks = ToBackgroundTasks(state.BackgroundTasks),
         };
     }
 

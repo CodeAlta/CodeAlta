@@ -69,6 +69,13 @@ public sealed record SessionRuntimeCurrentState(Guid RuntimeInstanceId, string S
 
     /// <summary>The run whose answer made <see cref="PromptSuggestion"/>, when it is known.</summary>
     public string? PromptSuggestionRunId { get; init; }
+
+    /// <summary>
+    /// What goes on in the background for a session without <see cref="Entry"/>: its background jobs and scripts, which
+    /// are the host's and need no attachment. Empty for a session with an entry, whose
+    /// <see cref="SessionRuntimeCurrentEntry.BackgroundTasks"/> lists them.
+    /// </summary>
+    public IReadOnlyList<SessionRuntimeBackgroundTask> BackgroundTasks { get; init; } = [];
 }
 
 /// <summary>
