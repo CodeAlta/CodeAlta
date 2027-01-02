@@ -111,7 +111,7 @@ internal sealed class SessionRuntimeStateService
             projected = new(entry.AttachmentGeneration.ToString(CultureInfo.InvariantCulture), entry.IsTerminated, entry.IsRetiring,
                 entry.ActiveRunId, entry.QueueDrainInProgress, entry.ProviderId, entry.ProviderKey, entry.ModelId,
                 entry.ReasoningEffort?.ToString(), entry.AgentPromptId, entry.PendingAgentPromptId)
-            { Activity = activity, BackgroundTasks = [.. entry.BackgroundTasks.Select(ProjectTask).OfType<SessionRuntimeBackgroundTaskResponse>().Take(MaximumBackgroundTasks)],
+            { Activity = activity, BackgroundTasks = ProjectTasks(entry.BackgroundTasks),
               RemoteControl = entry.RemoteControl.Status == CodeAlta.Agent.AgentRemoteControlStatus.Off ? null : SessionRemoteControlResponse.From(entry.RemoteControl),
               PromptSuggestion = Suggestion(entry.PromptSuggestion),
               PromptSuggestionRunId = SuggestionRun(entry.PromptSuggestion, entry.PromptSuggestionRunId),
@@ -119,11 +119,12 @@ internal sealed class SessionRuntimeStateService
         }
         // Eight strings <=256 UTF-16 units at six-byte worst-case JSON escaping, fixed GUIDs,
         // ordinal/enums/keys plus 4 KiB framing fit below 32 KiB. No values are truncated.
-        // The suggestion the journal keeps is the one of a session without an entry: an entry says its own.
+        // The suggestion the journal keeps and the jobs are said here for a session without an entry: an entry says its own.
         return new("ok", _hostEpoch, state.SessionId, state.RuntimeInstanceId.ToString("D"), state.CoordinatorTransitionInProgress, projected)
         {
             PromptSuggestion = projected is null ? Suggestion(state.PromptSuggestion) : null,
             PromptSuggestionRunId = projected is null ? SuggestionRun(state.PromptSuggestion, state.PromptSuggestionRunId) : null,
+            BackgroundTasks = projected is null && state.BackgroundTasks.Count > 0 ? ProjectTasks(state.BackgroundTasks) : null,
         };
     }
 
@@ -137,6 +138,8 @@ internal sealed class SessionRuntimeStateService
     // itself is cut, so that the rest of the state is still read. The tool call is named as the timeline names it.
     // The runtime combines up to sixteen provider tasks with eight host jobs, running tasks first.
     private const int MaximumBackgroundTasks = 24;
+    private static SessionRuntimeBackgroundTaskResponse[] ProjectTasks(IReadOnlyList<SessionRuntimeBackgroundTask> tasks)
+        => [.. tasks.Select(ProjectTask).OfType<SessionRuntimeBackgroundTaskResponse>().Take(MaximumBackgroundTasks)];
     private static SessionRuntimeBackgroundTaskResponse? ProjectTask(SessionRuntimeBackgroundTask task)
         => task.TaskId is { Length: <= 64 } && Identity(task.TaskId) && Identity(Cut(task.Kind, 32))
             && (task.ToolCallId is null || Identity(RuntimeDisplayProjection.CompactIdentifier(task.ToolCallId)))
@@ -168,10 +171,19 @@ internal sealed class SessionRuntimeStateService
         void Text(string? value) => bound += value is null ? 0 : 2 + 6L * value.Length;
         Object(7);
         Text(response.Status); Text(response.HostEpoch); Text(response.SessionId); Text(response.Scope); Text(response.ProjectId); Text(response.ProjectPath);
+        void Tasks(IReadOnlyList<SessionRuntimeBackgroundTaskResponse>? tasks)
+        {
+            foreach (var task in tasks ?? [])
+            {
+                Object(9);
+                Text(task.TaskId); Text(task.Kind); Text(task.Description); Text(task.ToolCallId); Text(task.StartedAt); Text(task.State); Text(task.EndedAt);
+            }
+        }
         if (response.Observation is not { } state) return bound;
-        Object(8);
+        Object(9);
         Text(state.Status); Text(state.HostEpoch); Text(state.SessionId); Text(state.RuntimeInstanceId);
         Text(state.PromptSuggestion); Text(state.PromptSuggestionRunId);
+        Tasks(state.BackgroundTasks);
         if (state.Entry is not { } entry) return bound;
         Object(17);
         Text(entry.AttachmentGeneration); Text(entry.ActiveRunId); Text(entry.ProviderId); Text(entry.ProviderKey); Text(entry.ModelId);
@@ -182,11 +194,7 @@ internal sealed class SessionRuntimeStateService
             Object(4);
             Text(activity.Timestamp); Text(activity.Source); Text(activity.AdmittedEvents); Text(activity.OmittedEvents);
         }
-        foreach (var task in entry.BackgroundTasks)
-        {
-            Object(9);
-            Text(task.TaskId); Text(task.Kind); Text(task.Description); Text(task.ToolCallId); Text(task.StartedAt); Text(task.State); Text(task.EndedAt);
-        }
+        Tasks(entry.BackgroundTasks);
         if (entry.RemoteControl is { } remote)
         {
             Object(3);
@@ -225,6 +233,13 @@ internal sealed record SessionRuntimeStateResponse(string Status, string HostEpo
     /// <summary>The run whose answer made <see cref="PromptSuggestion"/>; absent when it is not known.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? PromptSuggestionRunId { get; init; }
+
+    /// <summary>
+    /// The jobs and scripts of a session without an entry; absent when there is none, and for a session with an entry,
+    /// which lists them with the tasks of its provider.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SessionRuntimeBackgroundTaskResponse>? BackgroundTasks { get; init; }
 }
 internal sealed record SessionRuntimeStateEntry(string AttachmentGeneration, bool IsTerminated, bool IsRetiring,
     string? ActiveRunId, bool QueueDrainInProgress, string ProviderId, string ProviderKey, string? ModelId,

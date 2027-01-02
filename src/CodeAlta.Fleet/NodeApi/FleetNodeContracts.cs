@@ -58,6 +58,9 @@ public static class FleetNodeMethods
     /// <summary>Stops a send, or the exact run of a session.</summary>
     public const string SessionsAbort = "sessions.abort";
 
+    /// <summary>Stops one thing a session does in the background: a job, a script or a task of its provider.</summary>
+    public const string SessionsTaskStop = "sessions.task.stop";
+
     /// <summary>Deletes an idle session with its history.</summary>
     public const string SessionsDelete = "sessions.delete";
 
@@ -631,7 +634,37 @@ public sealed record FleetSessionState(string SessionId, Guid RuntimeInstanceId,
 
     /// <summary>Gets the run whose answer made <see cref="PromptSuggestion"/>, when it is known; null otherwise, and always from an older node.</summary>
     public string? PromptSuggestionRunId { get; init; }
+
+    /// <summary>
+    /// Gets what goes on in the background for the session, then what ended last; null when there is none, and always
+    /// from an older node.
+    /// </summary>
+    public IReadOnlyList<FleetBackgroundTask>? BackgroundTasks { get; init; }
 }
+
+/// <summary>A background task of a session: a job, a script or a task of its provider.</summary>
+/// <param name="TaskId">Its identity, by which it is stopped (<c>sessions.task.stop</c>).</param>
+/// <param name="Kind"><c>command</c>, <c>agent</c>, <c>workflow</c>, or the name its provider gives it.</param>
+/// <param name="Description">What it does; null when its provider does not say.</param>
+/// <param name="ToolCallId">The tool call that started it, as the timeline names that call; null when unknown.</param>
+/// <param name="StartedAt">When it was first known; null for a task that ended.</param>
+/// <param name="State"><c>running</c>, <c>failed</c>, <c>stopped</c> or <c>completed</c>.</param>
+public sealed record FleetBackgroundTask(string TaskId, string Kind, string? Description, string? ToolCallId, DateTimeOffset? StartedAt, string State)
+{
+    /// <summary>Gets whether it is a job of the node, whose output is read by <c>job.status</c> and <c>job.output</c>.</summary>
+    public bool IsJob { get; init; }
+
+    /// <summary>Gets the exit code of the command of a job that ended by itself.</summary>
+    public int? ExitCode { get; init; }
+
+    /// <summary>Gets when a job ended.</summary>
+    public DateTimeOffset? EndedAt { get; init; }
+}
+
+/// <summary>The parameters of <c>sessions.task.stop</c>.</summary>
+/// <param name="SessionId">The session.</param>
+/// <param name="TaskId">The task (<see cref="FleetBackgroundTask.TaskId"/>).</param>
+public sealed record FleetStopTaskParams(string SessionId, string TaskId);
 
 /// <summary>The parameters of <c>sessions.history</c>.</summary>
 /// <param name="SessionId">The session.</param>
@@ -1384,6 +1417,7 @@ public sealed record FleetAgentDeliveryAckParams(IReadOnlyList<string> Ids);
 [JsonSerializable(typeof(FleetSessionListResult))]
 [JsonSerializable(typeof(FleetSessionRef))]
 [JsonSerializable(typeof(FleetSessionState))]
+[JsonSerializable(typeof(FleetStopTaskParams))]
 [JsonSerializable(typeof(FleetHistoryParams))]
 [JsonSerializable(typeof(FleetHistoryResult))]
 [JsonSerializable(typeof(FleetHistoryEntry))]

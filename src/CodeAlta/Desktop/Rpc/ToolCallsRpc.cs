@@ -36,7 +36,7 @@ internal sealed partial class ToolCallsService
     // What a running call of a session writes (session, activity); null serves no live output.
     private readonly Func<string, string, CancellationToken, IAsyncEnumerable<RuntimeToolOutputUpdate>>? _output;
     // The job of a session (session, job), and what it writes; null serves no job.
-    private readonly Func<string, string, SessionJob?>? _findJob;
+    private readonly Func<string, string, CancellationToken, Task<BackgroundJobDetails?>>? _findJob;
     private readonly Func<string, string, CancellationToken, IAsyncEnumerable<RuntimeToolOutputUpdate>>? _observeJob;
     private readonly string? _epoch;
     private readonly TimeSpan _pace;
@@ -49,8 +49,7 @@ internal sealed partial class ToolCallsService
     {
         init
         {
-            _findJob = value is null ? null : (sessionId, jobId) => value.Get(jobId) is { } job
-                && string.Equals(job.SessionId, sessionId, StringComparison.OrdinalIgnoreCase) ? job : null;
+            _findJob = value is null ? null : (sessionId, jobId, _) => Task.FromResult(BackgroundJobDetails.Of(value, sessionId, jobId));
             _observeJob = value is null ? null : (_, jobId, token) => value.ObserveOutputAsync(jobId, token);
         }
     }
@@ -83,7 +82,7 @@ internal sealed partial class ToolCallsService
         ArgumentNullException.ThrowIfNull(hosts);
         Prompts = (sessionId, offset, token) => hosts.Resolve(sessionId).ReadSystemPromptAsync(sessionId, offset, token);
         _output = (sessionId, activityId, token) => hosts.Resolve(sessionId).ObserveToolOutputAsync(sessionId, activityId, token);
-        _findJob = (sessionId, jobId) => hosts.Resolve(sessionId).FindJob(sessionId, jobId);
+        _findJob = (sessionId, jobId, token) => hosts.Resolve(sessionId).ReadJobAsync(sessionId, jobId, token);
         _observeJob = (sessionId, jobId, token) => hosts.Resolve(sessionId).ObserveJobOutputAsync(sessionId, jobId, token);
     }
 
@@ -145,7 +144,7 @@ internal sealed partial class ToolCallsService
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
     /// <exception cref="OperationCanceledException">The read is canceled.</exception>
     [NeoRpcMethod("readJob")]
-    public BackgroundJobDetailsResponse ReadJob(BackgroundJobDetailsRequest request, CancellationToken cancellationToken)
+    public async Task<BackgroundJobDetailsResponse> ReadJobAsync(BackgroundJobDetailsRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_findJob is null) return new("unavailable", null);
@@ -153,9 +152,8 @@ internal sealed partial class ToolCallsService
         if (!Identity(request.SessionId) || !Identity(request.JobId) || !request.JobId.StartsWith(SessionJobService.IdPrefix, StringComparison.OrdinalIgnoreCase))
             return new("invalid", null);
         cancellationToken.ThrowIfCancellationRequested();
-        var job = _findJob(request.SessionId, request.JobId);
-        if (job is null) return new("missing_job", null);
-        return new("ok", new(job.Id, job.Title, job.Command, job.Folder, job.Timeout is { } timeout ? (int)Math.Ceiling(timeout.TotalSeconds) : null));
+        var job = await _findJob(request.SessionId, request.JobId, cancellationToken).ConfigureAwait(false);
+        return job is null ? new("missing_job", null) : new("ok", job);
     }
 
     /// <summary>Streams what a running tool call writes: what it wrote so far, then each addition, until it ends.</summary>
@@ -171,7 +169,7 @@ internal sealed partial class ToolCallsService
         cancellationToken.ThrowIfCancellationRequested();
         // A background job of the session is followed the same way: it writes outside any tool call, until its command ends.
         var job = _findJob is not null && request.ActivityId.StartsWith(SessionJobService.IdPrefix, StringComparison.OrdinalIgnoreCase)
-            && _findJob(request.SessionId, request.ActivityId) is not null;
+            && await _findJob(request.SessionId, request.ActivityId, cancellationToken).ConfigureAwait(false) is not null;
         await using var observation = (job ? _observeJob!(request.SessionId, request.ActivityId, cancellationToken) : _output(request.SessionId, request.ActivityId, cancellationToken))
             .GetAsyncEnumerator(cancellationToken);
         while (true)
@@ -313,7 +311,14 @@ internal sealed record BackgroundJobDetailsRequest(string ExpectedEpoch, string 
 /// <param name="Command">The whole command, bounded by the job service's command limit.</param>
 /// <param name="WorkingDirectory">The folder the command runs in.</param>
 /// <param name="TimeoutSeconds">The allowed running time rounded up to seconds, if limited.</param>
-internal sealed record BackgroundJobDetails(string JobId, string? Title, string Command, string WorkingDirectory, int? TimeoutSeconds);
+internal sealed record BackgroundJobDetails(string JobId, string? Title, string Command, string WorkingDirectory, int? TimeoutSeconds)
+{
+    /// <summary>The context of a job of this process; null when the session has no job with that identifier.</summary>
+    internal static BackgroundJobDetails? Of(SessionJobService jobs, string sessionId, string jobId)
+        => jobs.Get(jobId) is { } job && string.Equals(job.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)
+            ? new(job.Id, job.Title, job.Command, job.Folder, job.Timeout is { } timeout ? (int)Math.Ceiling(timeout.TotalSeconds) : null)
+            : null;
+}
 
 /// <summary>A job read, or a refusal with no job data.</summary>
 /// <param name="Status"><c>ok</c>, <c>unavailable</c>, <c>stale_epoch</c>, <c>invalid</c> or <c>missing_job</c>.</param>

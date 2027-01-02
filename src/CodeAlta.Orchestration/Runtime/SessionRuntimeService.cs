@@ -4215,7 +4215,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (!_sessionActors.TryGet(sessionId, out var actor))
-            return new(_runtimeInstanceId, sessionId, false, null);
+            return StateWithoutEntry(sessionId, transitioning: false);
 
         return await actor.QueryAsync(_ =>
         {
@@ -4226,9 +4226,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // Called only on the existing session actor.
     private SessionRuntimeCurrentState CaptureCurrentState(string sessionId)
     {
-        SessionRuntimeCurrentEntry? snapshot = null;
-        if (_entries.TryGetValue(sessionId, out var entry))
-            snapshot = new(entry.Attachment.Ordinal, entry.IsTerminated, entry.Attachment.IsRetiring,
+        if (!_entries.TryGetValue(sessionId, out var entry)) return StateWithoutEntry(sessionId, _transitions.ContainsKey(sessionId));
+        var snapshot = new SessionRuntimeCurrentEntry(entry.Attachment.Ordinal, entry.IsTerminated, entry.Attachment.IsRetiring,
                 entry.ActiveRunId?.Value, entry.QueueDrainInProgress, entry.ProviderId.Value, entry.ProviderKey,
                 entry.Model, entry.ReasoningEffort, entry.AgentPromptId, entry.PendingAgentPromptId)
             { Activity = new(entry.ActivityTimestamp, entry.ActivityEvents, entry.OmittedActivityEvents), BackgroundTasks = WithJobTasks(entry.BackgroundTasks, sessionId),
@@ -4236,6 +4235,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
               ReportedFastMode = entry.ReportedFastMode };
         return new(_runtimeInstanceId, sessionId, _transitions.ContainsKey(sessionId), snapshot);
     }
+
+    // A session without an entry has no task of a provider; its jobs and scripts go on all the same.
+    private SessionRuntimeCurrentState StateWithoutEntry(string sessionId, bool transitioning)
+        => new(_runtimeInstanceId, sessionId, transitioning, null) { BackgroundTasks = WithJobTasks([], sessionId) };
 
     /// <summary>
     /// Reads the latest bounded, typed usage event admitted by the existing attachment's actor.

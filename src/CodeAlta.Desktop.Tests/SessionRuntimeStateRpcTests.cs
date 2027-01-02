@@ -301,7 +301,7 @@ public sealed class SessionRuntimeStateRpcTests
         var expected = new Dictionary<Type, string[]>
         {
             [typeof(SessionRuntimeScopedResponse)] = ["HostEpoch", "Observation", "ProjectId", "ProjectPath", "Scope", "SessionId", "Status"],
-            [typeof(SessionRuntimeStateResponse)] = ["CoordinatorTransitionInProgress", "Entry", "HostEpoch", "PromptSuggestion", "PromptSuggestionRunId",
+            [typeof(SessionRuntimeStateResponse)] = ["BackgroundTasks", "CoordinatorTransitionInProgress", "Entry", "HostEpoch", "PromptSuggestion", "PromptSuggestionRunId",
                 "RuntimeInstanceId", "SessionId", "Status"],
             [typeof(SessionRuntimeStateEntry)] = ["Activity", "ActiveRunId", "AgentPromptId", "AttachmentGeneration", "BackgroundTasks", "IsRetiring", "IsTerminated",
                 "ModelId", "PendingAgentPromptId", "PromptSuggestion", "PromptSuggestionRunId", "ProviderId", "ProviderKey", "QueueDrainInProgress", "ReasoningEffort",

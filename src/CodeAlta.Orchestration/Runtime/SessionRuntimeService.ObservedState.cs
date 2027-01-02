@@ -58,7 +58,7 @@ public sealed partial class SessionRuntimeService
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_sessionActors.TryGet(id, out var actor))
-            return new("ok", await WithStoredPromptSuggestionAsync(new(_runtimeInstanceId, id, false, null), token).ConfigureAwait(false));
+            return new("ok", await WithStoredPromptSuggestionAsync(StateWithoutEntry(id, transitioning: false), token).ConfigureAwait(false));
         var observation = await actor.QueryAsync(_ =>
         {
             lock (_identityGate)

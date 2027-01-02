@@ -62,6 +62,11 @@ test("a session whose provider works in the background is marked without being s
   assert.equal(projectRuntimeObservation(reply([task("b1"), task("b2"), task("b3", "failed")])).background, 2);
   assert.equal(projectRuntimeObservation(reply([task("b1")])).running, false);
   assert.equal(projectRuntimeObservation(reply([task("b1")], { isRetiring: true })).background, 0);
+  // A session the runtime holds no attachment of still has its jobs, which its state lists.
+  const attached = reply([]);
+  const detached: SessionRuntimeScopedResponse = { ...attached, observation: { ...attached.observation!, entry: null, backgroundTasks: [{ ...task("job-1"), isJob: true }] } };
+  assert.equal(projectRuntimeObservation(detached).background, 1);
+  assert.deepEqual(backgroundTasks(detached.observation).map(item => [item.id, item.job]), [["job-1", true]]);
 
   let answer = reply([task("b1"), task("b2")]);
   const store = createRuntimeObservations(async () => answer);

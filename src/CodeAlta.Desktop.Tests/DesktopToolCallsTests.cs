@@ -215,23 +215,23 @@ public sealed class DesktopToolCallsTests
         var command = "dotnet test\n  --filter " + new string('x', 4000);
         var job = jobs.Start(new() { SessionId = "session", Command = command, Folder = Path.GetTempPath(), Title = "All tests", Timeout = TimeSpan.FromMinutes(5) }).Job!;
 
-        var response = service.ReadJob(new(Epoch, "session", job.Id), CancellationToken.None);
+        var response = await service.ReadJobAsync(new(Epoch, "session", job.Id), CancellationToken.None);
         Assert.AreEqual("ok", response.Status);
         Assert.AreEqual(new BackgroundJobDetails(job.Id, "All tests", command, Path.GetTempPath(), 300), response.Job);
         Assert.IsTrue(JsonSerializer.Serialize(response, DesktopJsonContext.Default.BackgroundJobDetailsResponse).Contains("\"timeoutSeconds\":300", StringComparison.Ordinal));
-        Assert.AreEqual("unavailable", new ToolCallsService().ReadJob(new(Epoch, "session", job.Id), CancellationToken.None).Status);
-        Assert.AreEqual("stale_epoch", service.ReadJob(new("old", "session", job.Id), CancellationToken.None).Status);
-        Assert.AreEqual("invalid", service.ReadJob(new(Epoch, " ", job.Id), CancellationToken.None).Status);
-        Assert.AreEqual("invalid", service.ReadJob(new(Epoch, "session", "tool-call"), CancellationToken.None).Status);
+        Assert.AreEqual("unavailable", (await new ToolCallsService().ReadJobAsync(new(Epoch, "session", job.Id), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.ReadJobAsync(new("old", "session", job.Id), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.ReadJobAsync(new(Epoch, " ", job.Id), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.ReadJobAsync(new(Epoch, "session", "tool-call"), CancellationToken.None)).Status);
         foreach (var request in new BackgroundJobDetailsRequest[] { new(Epoch, "another", job.Id), new(Epoch, "session", "job-missing") })
         {
-            var refused = service.ReadJob(request, CancellationToken.None);
+            var refused = await service.ReadJobAsync(request, CancellationToken.None);
             Assert.AreEqual("missing_job", refused.Status);
             Assert.IsNull(refused.Job, "A foreign or missing job leaks no command, title or path.");
         }
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
-        Assert.Throws<OperationCanceledException>(() => service.ReadJob(new(Epoch, "session", job.Id), canceled.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => service.ReadJobAsync(new(Epoch, "session", job.Id), canceled.Token));
     }
 
     private sealed class JobProcess(Task<int> exit) : CodeAlta.Orchestration.Jobs.IShellCommandProcess

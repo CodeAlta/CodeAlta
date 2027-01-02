@@ -155,7 +155,7 @@ follows carries the state.
 | `node` | `info`, `capabilities`, `readiness(space)` (identity check, providers ready) |
 | `projects` | `list`, `resolve(repositoryKey)`, `clone` |
 | `providers` | `status`, `signIn.start` (device code flows), `signIn.poll` |
-| `sessions` | `list`, `watch` (display stream), `history` (windows), `create`, `send`, `queue`, `steer`, `abort`, `read`, `act`, `agentRead`, `agentAct`, `answerAsk`, `answerPermission`, `jobs.list`, `jobs.output`, `jobs.stop`, `image`, `archive`, `restore`, `fork` |
+| `sessions` | `list`, `watch` (display stream), `history` (windows), `create`, `send`, `queue`, `steer`, `abort`, `read`, `act`, `agentRead`, `agentAct`, `answerAsk`, `answerPermission`, `state`, `task.stop`, `image`, `archive`, `restore`, `fork` |
 | `moves` | `offer`, `accept`, `transfer`, `commit`, `abort` |
 | `automations` | `put` (an automation as one table of `config.toml`, with the repository key of its project), `remove`, `list`, `run` (with `dryRun` for a try), `runs`: the automations a paired device assigns to the node (**Runs on**), with the `automate` permission |
 | `terminal` | `open` (a setup terminal, owner only, audited), `input`, `resize`, `close` |
@@ -179,6 +179,11 @@ refuses the call; a client never falls back to running it as the person.
 - What `view` gains over `sessions.history`: the prompts that wait in a queue, the images a session keeps, and job output
   ([security](security-and-privacy.md)). A machine without the feature is listed with "update CodeAlta on this machine";
   nothing is mapped onto history for it.
+
+**`sessions.state`** also lists what goes on in the background for the session: its jobs, its scripts and the tasks of its
+provider. An older node sends none, and an older client passes over the list. **`sessions.task.stop`** needs `drive` and
+stops one of them as the window of the machine does. The output of a job is not streamed: a desktop reads `job.status`
+every second and `job.output` when the job wrote more.
 
 **`sessions.upload`** requires `drive` and the `attachments` feature. A file has one retry key and ordered offsets, with
 up to 3 MiB of base64url per piece. Only the complete, validated copy is saved beside the session. Its receipt resolves

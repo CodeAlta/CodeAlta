@@ -36,6 +36,9 @@ internal sealed record RemoteSessionHostOptions
     /// <summary>Gets how often the list of sessions is read while the machine is online.</summary>
     public TimeSpan ListInterval { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>Gets how often the output of a followed background job is read.</summary>
+    public TimeSpan JobOutputInterval { get; init; } = TimeSpan.FromSeconds(1);
+
     /// <summary>Gets the most sessions the list reads.</summary>
     public int ListLimit { get; init; } = 200;
 

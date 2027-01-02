@@ -38,19 +38,22 @@ export const maximumBackgroundTasks = 24;
 /** How long a job that ended stays in the list of its session, for its output to be read. */
 export const endedJobShownMilliseconds = 10 * 60_000;
 
+/** Where a runtime state lists background tasks: the entry of an attachment, or the state itself of a session without one. */
+export type BackgroundTaskSource = Readonly<{ backgroundTasks?: SessionRuntimeStateEntry["backgroundTasks"] | null; isRetiring?: boolean; isTerminated?: boolean }>;
+
 const none: readonly BackgroundTask[] = Object.freeze([]);
 const text = (value: unknown, maximum: number): value is string => typeof value === "string" && value.length > 0 && value.length <= maximum;
 const time = (value: unknown): value is string => text(value, 64) && Number.isFinite(Date.parse(value));
 
 /**
- * The background tasks an attachment of a session reports: the ones that go on, then the last that ended. What
+ * The background tasks the runtime state of a session reports: the ones that go on, then the last that ended. What
  * does not have the shape of a task is left out, and an attachment that is ending has none.
  */
-export function backgroundTasks(entry: SessionRuntimeStateEntry | null | undefined): readonly BackgroundTask[] {
-  if (!entry || entry.isRetiring || entry.isTerminated || !Array.isArray(entry.backgroundTasks) || entry.backgroundTasks.length === 0) return none;
+export function backgroundTasks(source: BackgroundTaskSource | null | undefined): readonly BackgroundTask[] {
+  if (!source || source.isRetiring || source.isTerminated || !Array.isArray(source.backgroundTasks) || source.backgroundTasks.length === 0) return none;
   const tasks: BackgroundTask[] = [];
   const seen = new Set<string>();
-  for (const task of entry.backgroundTasks.slice(0, maximumBackgroundTasks)) {
+  for (const task of source.backgroundTasks.slice(0, maximumBackgroundTasks)) {
     if (!task || !text(task.taskId, 64) || seen.has(task.taskId) || !text(task.kind, 32)) continue;
     const job = task.isJob === true;
     // A task of a provider that ran to its end leaves nothing; a job that succeeded is still listed.
