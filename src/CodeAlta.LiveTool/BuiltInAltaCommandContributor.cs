@@ -1450,8 +1450,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var command = Leaf("steer", "Send steering input to an active run.");
         command.Add("<session-id>", "CodeAlta session id.", value => sessionId = value);
         AddMessageOptions(command, options);
+        AddAttachmentsOption(command, options);
         command.Add(async (_, _) => await HandleSessionSendAsync(context, sessionId, options, PromptDispatchKind.Steer).ConfigureAwait(false));
-        AddHelpText(command, "Example: `alta session steer <session-id> --message \"Please focus on tests first\"`; use only while the target is running.");
+        AddHelpText(
+            command,
+            "Example: `alta session steer <session-id> --message \"Please focus on tests first\"`; use only while the target is running.",
+            "`--attachments <file>` steers files and images into the turn with the text. Images need the running model to read them.");
         return command;
     }
 
@@ -4293,13 +4297,25 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         IReadOnlyList<AgentInputItem> attached = [];
         if (!string.IsNullOrWhiteSpace(options.AttachmentsPath))
         {
-            // Files join a new turn, or wait with the prompt in the queue. They are never steered into a turn that runs.
-            if (kind is not (PromptDispatchKind.Send or PromptDispatchKind.Queue))
-                return Unsupported(context, "session.attachments", "Attachments go with a new prompt or a queued one.");
+            // Files join a new turn, wait with the prompt in the queue, or are steered into the turn that runs.
+            if (kind is not (PromptDispatchKind.Send or PromptDispatchKind.Queue or PromptDispatchKind.Steer))
+                return Unsupported(context, "session.attachments", "Attachments go with a new, a queued or a steered prompt.");
             if (kind == PromptDispatchKind.Send && !options.QueueIfBusy && await runtime.HasActiveRunAsync(info.Session, context.CancellationToken).ConfigureAwait(false))
                 return Unsupported(context, "session.running", "The session is working. Attachments wait until it is idle, or go with --queue-if-busy.");
+            var providerKey = selection?.ProviderKey ?? info.Session.ResolvedProviderKey;
+            var modelId = selection?.ModelId ?? info.Session.ModelId;
+            if (kind == PromptDispatchKind.Steer)
+            {
+                // The files go to the model of the turn that runs: the session's choice may already be the next turn's.
+                var running = (await runtime.GetCurrentStateAsync(info.Session.SessionId, context.CancellationToken).ConfigureAwait(false)).Entry;
+                if (running?.ActiveRunId is null)
+                    return Unsupported(context, "session.steerUnsupported", "No turn of the session runs: send the prompt instead.");
+                providerKey = running.ProviderKey;
+                modelId = running.ModelId ?? (await FindStartingModelAsync(context, providerKey, running.ReasoningEffort).ConfigureAwait(false)).ModelId;
+            }
+
             // Saved before the session is looked at again: a turn that starts meanwhile finds them ready to queue.
-            var prepared = await PreparePromptAttachmentsAsync(context, info, selection, options.AttachmentsPath).ConfigureAwait(false);
+            var prepared = await PreparePromptAttachmentsAsync(context, info, providerKey, modelId, options.AttachmentsPath, CommandPathForPrompt(kind)).ConfigureAwait(false);
             if (prepared.ExitCode != AltaExitCodes.Success) return prepared.ExitCode;
             attached = prepared.Items;
         }
@@ -4384,7 +4400,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 var withdrawalId = kind == PromptDispatchKind.Steer ? "steer-" + Guid.NewGuid().ToString("N") : null;
                 try
                 {
-                    steeredRunId = await context.ObserveOriginalAsync(runtime.SteerAsync(
+                    steeredRunId = await context.ObserveOriginalAsync(runtime.SteerWithCopiesAsync(
                         info.Session,
                         executionOptions,
                         new AgentSteerOptions
@@ -4394,6 +4410,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                             IsNonHumanCaller = IsNonHumanCaller(context),
                             IsRelayed = context.Caller.OnBehalfOfUser,
                         },
+                        attached,
                         context.CancellationToken)).ConfigureAwait(false);
                 }
                 catch (Exception failure) when (kind != PromptDispatchKind.Steer
@@ -6681,7 +6698,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
     // Saves the files of a prompt beside the session and returns them as input. A model that does not read images refuses them.
     private static async Task<(int ExitCode, IReadOnlyList<AgentInputItem> Items)> PreparePromptAttachmentsAsync(
-        AltaCommandContext context, AltaSessionInfo info, OwnedSessionSelection? selection, string path)
+        AltaCommandContext context, AltaSessionInfo info, string? providerKey, string? modelId, string path, string commandPath)
     {
         if (context.Services.Get<CatalogOptions>() is not { } catalog)
         {
@@ -6691,8 +6708,6 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         AgentModelInfo? model = null;
-        var modelId = selection?.ModelId ?? info.Session.ModelId;
-        var providerKey = selection?.ProviderKey ?? info.Session.ResolvedProviderKey;
         if (!string.IsNullOrWhiteSpace(modelId) && !string.IsNullOrWhiteSpace(providerKey)
             && context.Services.Get<IModelProviderInitializationService>() is { } providers)
         {
@@ -6721,7 +6736,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
         catch (ArgumentException exception)
         {
-            return (UsageError(context, "usage.invalidAttachments", exception.Message, "alta session send"), []);
+            return (UsageError(context, "usage.invalidAttachments", exception.Message, commandPath), []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
